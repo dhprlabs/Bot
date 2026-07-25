@@ -30,12 +30,17 @@ def generate_launch_description():
         description='Name of the URDF description to load'
     )
 
-    # Define the path to your URDF or Xacro file
     urdf_file_path = PathJoinSubstitution([
-        pkg_virtual_lab,  # Replace with your package name
+        pkg_virtual_lab,  
         "urdf",
-        LaunchConfiguration('model')  # Replace with your URDF or Xacro file
+        LaunchConfiguration('model')  
     ])
+
+    interactive_marker_config_file_path = os.path.join(
+        get_package_share_directory('interactive_marker_twist_server'),
+        'config',
+        'linear.yaml'
+    )
 
     world_launch = IncludeLaunchDescription(
         AnyLaunchDescriptionSource(
@@ -127,17 +132,26 @@ def generate_launch_description():
         ]
     )
 
+    interactive_marker_twist_server_node = Node(
+        package='interactive_marker_twist_server',
+        executable='marker_server',
+        name='twist_server_node',
+        parameters=[interactive_marker_config_file_path],
+        output='screen',
+    )
+
     launchDescriptionObject = LaunchDescription()
 
-    launchDescriptionObject.add_action(rviz_launch_arg)
+    # launchDescriptionObject.add_action(rviz_launch_arg)
     launchDescriptionObject.add_action(world_arg)
     launchDescriptionObject.add_action(model_arg)
     launchDescriptionObject.add_action(world_launch)
-    launchDescriptionObject.add_action(rviz_node)
+    # launchDescriptionObject.add_action(rviz_node)
     launchDescriptionObject.add_action(spawn_urdf_node)
     launchDescriptionObject.add_action(robot_state_publisher_node)
     launchDescriptionObject.add_action(gz_bridge_node)
     launchDescriptionObject.add_action(gz_image_bridge_node)
     launchDescriptionObject.add_action(relay_camera_info_node)
+    # launchDescriptionObject.add_action(interactive_marker_twist_server_node)
     
     return launchDescriptionObject
