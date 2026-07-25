@@ -75,7 +75,7 @@ Below is the tf tree of slam bot which helps to understand how the links are con
 
 <p align="center">
 
-![Tf_Tree](Images/frames.png)
+![Tf_Tree](Images/frames.svg)
 
 </p>
 
