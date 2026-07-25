@@ -67,26 +67,19 @@ The platform is built entirely on **ROS 2**, making it modular, scalable, and su
 
 ---
 
-# Repository Structure
+# Current Progress
 
-```text
-.
-├── config/
-├── description/
-├── launch/
-├── maps/
-├── meshes/
-├── rviz/
-├── urdf/
-├── worlds/
-├── src/
-├── docker/
-└── README.md
-```
+## ✅ Robot Model's Tf Tree
+
+Below is the tf tree of slam bot which helps to understand how the links are connected with each other
+
+<p align="center">
+
+![Tf_Tree](Images/frames.png)
+
+</p>
 
 ---
-
-# Current Progress
 
 ## ✅ Robot Model Imported into Gazebo
 
@@ -124,6 +117,18 @@ Successfully integrated rgb camera on the slam bot
 
 ---
 
+## ✅ Slam Toolbox Integration
+
+Successfully integrated slam toolbox for mapping the environment into a `.pgm` file for slam based navigation
+ 
+<p align="center">
+
+![Mapping](Images/mapping.png)
+
+</p>
+
+---
+
 # Development Roadmap
 
 ## Phase 1 — Robot Description
@@ -140,10 +145,10 @@ Successfully integrated rgb camera on the slam bot
 
 ## Phase 2 — Localization & Mapping
 
-- [ ] TF Tree
-- [ ] Robot Localization
-- [ ] SLAM Toolbox
-- [ ] Save Maps
+- [x] TF Tree
+- [x] Robot Localization
+- [x] SLAM Toolbox
+- [x] Save Maps
 
 ---
 
@@ -166,7 +171,7 @@ Successfully integrated rgb camera on the slam bot
 
 ## Phase 5 — Semantic Perception
 
-- [ ] RealSense Integration
+- [x] RealSense Integration
 - [ ] Semantic Segmentation
 - [ ] Object Detection
 - [ ] Pose Estimation
@@ -199,7 +204,7 @@ Successfully integrated rgb camera on the slam bot
 
 | Gazebo | RViz |
 |---------|------|
-| ![Gazebo](Images/gazebo_robot.png) | ![Rviz](Images/rviz.png) |
+| ![Gazebo](Images/gazebo_robot.png) | ![Rviz](Images/mapping.png) |
 
 ---
 
