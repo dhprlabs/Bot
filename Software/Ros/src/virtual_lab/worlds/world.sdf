@@ -65,13 +65,13 @@
     </gui>
 
     <model name='virtual_lab'>
-      <pose>0 0 0.1 1.57 0 0</pose>
+      <pose>0 0 0.1 0 0 0</pose>
       <static>true</static> 
       <link name='link'>
         <collision name='collision'>
           <geometry>
             <mesh>
-              <uri>meshes/virtual_lab.obj</uri>
+              <uri>meshes/warehouse_collision.stl</uri>
               <scale>0.1 0.1 0.1</scale>
             </mesh>
           </geometry>
@@ -79,7 +79,7 @@
         <visual name='visual'>
           <geometry>
             <mesh>
-              <uri>meshes/virtual_lab.obj</uri>
+              <uri>meshes/warehouse.dae</uri>
               <scale>0.1 0.1 0.1</scale>
             </mesh>
           </geometry>

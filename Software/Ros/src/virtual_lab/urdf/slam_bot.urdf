@@ -29,12 +29,12 @@
         <color rgba="0.79216 0.81961 0.93333 1" />
       </material>
     </visual>
-    <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/base_link.STL" />
-      </geometry>
-    </collision>
+  <collision>
+  <origin xyz="-0.020 0 0.067"/>
+  <geometry>
+    <box size="0.205 0.170 0.105"/>
+  </geometry>
+</collision>
   </link>
 
   <!-- Front Left Wheel -->
@@ -53,19 +53,20 @@
         <color rgba="0.29804 0.29804 0.29804 1" />
       </material>
     </visual>
-    <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/fr_left_wheel_link.STL" />
-      </geometry>
-    </collision>
+  <collision>
+  <origin xyz="0 0 -0.015" rpy="0 0 0"/>
+  <geometry>
+    <cylinder radius="0.0344"
+              length="0.030"/>
+  </geometry>
+</collision>
   </link>
 
   <joint name="fr_left_wheel_joint" type="continuous">
     <origin xyz="0.065506 0.1053 0.017279" rpy="-1.5708 0 0" />
     <parent link="base_link" />
     <child link="fr_left_wheel_link" />
-    <axis xyz="0 0 -1" />
+    <axis xyz="0 0 1" />
     <limit effort="2.94" velocity="4.712" />
     <dynamics damping="0.1" friction="0.1" />
   </joint>
@@ -86,12 +87,13 @@
         <color rgba="0.29804 0.29804 0.29804 1" />
       </material>
     </visual>
-    <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/fr_right_wheel_link.STL" />
-      </geometry>
-    </collision>
+  <collision>
+  <origin xyz="0 0 -0.015" rpy="0 0 0"/>
+  <geometry>
+    <cylinder radius="0.0344"
+              length="0.030"/>
+  </geometry>
+</collision>
   </link>
 
   <joint name="fr_right_wheel_joint" type="continuous">
@@ -119,19 +121,20 @@
         <color rgba="0.29804 0.29804 0.29804 1" />
       </material>
     </visual>
-    <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/bk_left_wheel_link.STL" />
-      </geometry>
-    </collision>
+  <collision>
+  <origin xyz="0 0 0.015" rpy="0 0 0"/>
+  <geometry>
+    <cylinder radius="0.0344"
+              length="0.030"/>
+  </geometry>
+</collision>
   </link>
 
   <joint name="bk_left_wheel_joint" type="continuous">
     <origin xyz="-0.065591 0.1053 0.017276" rpy="-1.5708 0 0" />
     <parent link="base_link" />
     <child link="bk_left_wheel_link" />
-    <axis xyz="0 0 -1" />
+    <axis xyz="0 0 1" />
     <limit effort="2.94" velocity="4.712" />
     <dynamics damping="0.1" friction="0.1" />
   </joint>
@@ -153,12 +156,13 @@
       </material>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/bk_right_wheel_link.STL" />
-      </geometry>
-    </collision>
-  </link>
+  <origin xyz="0 0 0.015" rpy="0 0 0"/>
+  <geometry>
+    <cylinder radius="0.0344"
+              length="0.030"/>
+  </geometry>
+</collision>
+</link>
 
   <joint name="bk_right_wheel_joint" type="continuous">
     <origin xyz="-0.065606 -0.1053 0.017279" rpy="-1.5708 0 0" />
@@ -186,12 +190,13 @@
       </material>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/lidar_link.STL" />
-      </geometry>
-    </collision>
-  </link>
+    <origin xyz="-0.0045 0 0.0206"/>
+    <geometry>
+        <cylinder radius="0.028"
+                  length="0.041"/>
+    </geometry>
+</collision>
+</link>
 
   <joint name="lidar_joint" type="fixed">
     <origin xyz="0.01495 0.00020855 0.133" rpy="0 0 0" />
@@ -215,13 +220,13 @@
         <color rgba="0.86667 0.9098 1 1" />
       </material>
     </visual>
-    <collision>
-      <origin xyz="0 0 0" rpy="0 0 0" />
-      <geometry>
-        <mesh filename="package://virtual_lab/meshes/camera_link.STL" />
-      </geometry>
-    </collision>
-  </link>
+<collision>
+    <origin xyz="0.012 0 0"/>
+    <geometry>
+        <box size="0.024 0.030 0.024"/>
+    </geometry>
+</collision>	
+</link>
 
   <joint name="camera_joint" type="fixed">
     <origin xyz="0.06293 0 0.088176" rpy="0 -0.43241 0" />

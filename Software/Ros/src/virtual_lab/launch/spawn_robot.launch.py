@@ -21,7 +21,7 @@ def generate_launch_description():
     )
 
     world_arg = DeclareLaunchArgument(
-        'world', default_value='world.sdf',
+        'world', default_value='industrial-warehouse.sdf',
         description='Name of the Gazebo world file to load'
     )
 
@@ -69,7 +69,7 @@ def generate_launch_description():
         arguments=[
             "-name", "my_robot",
             "-topic", "robot_description",
-            "-x", "-0.68", "-y", "1.40", "-z", "0.2", "-Y", "-1.57"  # Initial spawn position
+            "-x", "1.74", "-y", "-8.30", "-z", "0.60", "-Y", "1.57"  # Initial spawn position
         ],
         output="screen",
         parameters=[
