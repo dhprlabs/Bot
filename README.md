@@ -1,9 +1,9 @@
 # Autonomous Ground Vehicle (AGV)
 
-> A ROS 2-based autonomous four-wheel differential drive mobile robot for localization, mapping, autonomous navigation, exploration, and semantic perception.
+> A ROS2-based autonomous four-wheel differential drive mobile robot for localization, mapping, autonomous navigation, exploration, and semantic perception.
 
-![ROS2](https://img.shields.io/badge/ROS2-Jazzy-blue)
-![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange)
+![ROS2](https://img.shields.io/badge/ROS2-Humble-blue)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange)
 ![Gazebo](https://img.shields.io/badge/Gazebo-Ignition-green)
 ![SLAM](https://img.shields.io/badge/SLAM-2D%20LiDAR-red)
 ![Docker](https://img.shields.io/badge/Docker-Containerized-blue)
@@ -15,7 +15,7 @@
 
 This project focuses on the development of an **Autonomous Ground Vehicle (AGV)** capable of operating in both indoor and outdoor environments. The robot utilizes **Simultaneous Localization and Mapping (SLAM)**, autonomous exploration, path planning, and deep learning-based semantic perception to navigate unknown environments while building semantically rich maps.
 
-The platform is built entirely on **ROS 2**, making it modular, scalable, and suitable for research and real-world robotics applications.
+The platform is built entirely on **ROS2**, making it modular, scalable, and suitable for research and real-world robotics applications.
 
 ---
 
@@ -53,7 +53,7 @@ The platform is built entirely on **ROS 2**, making it modular, scalable, and su
 
 # Software Stack
 
-- ROS 2 Jazzy
+- ROS2 Humble
 - Gazebo (Ignition)
 - RViz2
 - Docker
