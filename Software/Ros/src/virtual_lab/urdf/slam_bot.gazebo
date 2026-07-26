@@ -14,8 +14,8 @@
         <right_joint>bk_right_wheel_joint</right_joint>
 
         <!-- Wheel parameters -->
-        <wheel_separation>0.22</wheel_separation>
-        <wheel_radius>0.32</wheel_radius>
+        <wheel_separation>0.210</wheel_separation>
+        <wheel_radius>0.034</wheel_radius>
 
         <!-- Control gains and limits (optional) -->
         <max_velocity>3.0</max_velocity>
@@ -33,7 +33,7 @@
         <tf_topic>tf</tf_topic>
         <frame_id>odom</frame_id>
         <child_frame_id>base_footprint</child_frame_id>
-        <odom_publish_frequency>40</odom_publish_frequency>
+        <odom_publish_frequency>30</odom_publish_frequency>
     </plugin>
 
     <plugin
@@ -109,5 +109,49 @@
       <enable_metrics>true</enable_metrics>
       <gz_frame_id>imu_link</gz_frame_id>
     </sensor>
+  </gazebo>
+
+  <gazebo reference="fr_left_wheel_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+
+    <kp>1000000.0</kp>
+    <kd>10.0</kd>
+
+    <slip1>0.01</slip1>
+    <slip2>0.01</slip2>
+  </gazebo>
+
+  <gazebo reference="bk_right_wheel_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+
+    <kp>1000000.0</kp>
+    <kd>10.0</kd>
+
+    <slip1>0.01</slip1>
+    <slip2>0.01</slip2>
+  </gazebo>
+
+  <gazebo reference="fr_right_wheel_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+
+    <kp>1000000.0</kp>
+    <kd>10.0</kd>
+
+    <slip1>0.01</slip1>
+    <slip2>0.01</slip2>
+  </gazebo>
+
+  <gazebo reference="bk_left_wheel_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+
+    <kp>1000000.0</kp>
+    <kd>10.0</kd>
+
+    <slip1>0.01</slip1>
+    <slip2>0.01</slip2>
   </gazebo>
 </robot>
