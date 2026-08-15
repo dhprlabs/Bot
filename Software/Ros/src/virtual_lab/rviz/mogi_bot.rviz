@@ -6,21 +6,12 @@ Panels:
       Expanded:
         - /Imu1/Axes properties1
       Splitter Ratio: 0.570588231086731
-    Tree Height: 330
+    Tree Height: 553
   - Class: rviz_common/Views
     Expanded:
       - /Current View1
     Name: Views
     Splitter Ratio: 0.5
-  - Class: slam_toolbox::SlamToolboxPlugin
-    Name: SlamToolboxPlugin
-  - Class: rviz_common/Views
-    Expanded:
-      - /Current View1
-    Name: Views
-    Splitter Ratio: 0.5
-  - Class: nav2_rviz_plugins/Navigation 2
-    Name: Navigation 2
 Visualization Manager:
   Class: ""
   Displays:
@@ -69,40 +60,21 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        bk_left_wheel_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        bk_right_wheel_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        camera_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        camera_link_optical:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-        fr_left_wheel_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        fr_right_wheel_link:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
         imu_link:
           Alpha: 1
           Show Axes: false
           Show Trail: false
+        left_wheel:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
         lidar_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        right_wheel:
           Alpha: 1
           Show Axes: false
           Show Trail: false
@@ -124,25 +96,17 @@ Visualization Manager:
           Value: true
         base_link:
           Value: true
-        bk_left_wheel_link:
-          Value: true
-        bk_right_wheel_link:
-          Value: true
-        camera_link:
-          Value: true
-        camera_link_optical:
-          Value: true
-        fr_left_wheel_link:
-          Value: true
-        fr_right_wheel_link:
-          Value: true
         imu_link:
+          Value: true
+        left_wheel:
           Value: true
         lidar_link:
           Value: true
         map:
           Value: true
         odom:
+          Value: true
+        right_wheel:
           Value: true
       Marker Scale: 0.30000001192092896
       Name: TF
@@ -151,24 +115,18 @@ Visualization Manager:
       Show Names: false
       Tree:
         map:
-          odom:
-            base_footprint:
-              base_link:
-                bk_left_wheel_link:
-                  {}
-                bk_right_wheel_link:
-                  {}
-                camera_link:
-                  camera_link_optical:
-                    {}
-                fr_left_wheel_link:
-                  {}
-                fr_right_wheel_link:
-                  {}
-                imu_link:
-                  {}
-                lidar_link:
-                  {}
+          {}
+        odom:
+          base_footprint:
+            base_link:
+              imu_link:
+                {}
+              left_wheel:
+                {}
+              lidar_link:
+                {}
+              right_wheel:
+                {}
       Update Interval: 0
       Value: true
     - Alpha: 1
@@ -186,9 +144,9 @@ Visualization Manager:
       Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
-      Max Intensity: 11.471562385559082
+      Max Intensity: 2.3529820442199707
       Min Color: 0; 0; 0
-      Min Intensity: -2.015165090560913
+      Min Intensity: -2.3545970916748047
       Name: LaserScan
       Position Transformer: XYZ
       Selectable: true
@@ -233,30 +191,7 @@ Visualization Manager:
         Value: /imu
       Value: true
       fixed_frame_orientation: true
-    - Class: rviz_default_plugins/Image
-      Enabled: true
-      Max Value: 1
-      Median window: 5
-      Min Value: 0
-      Name: Image
-      Normalize Range: true
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /camera/image
-      Value: true
-    - Class: rviz_default_plugins/InteractiveMarkers
-      Enable Transparency: true
-      Enabled: true
-      Interactive Markers Namespace: /twist_server
-      Name: InteractiveMarkers
-      Show Axes: false
-      Show Descriptions: false
-      Show Visual Aids: false
-      Value: true
-    - Alpha: 0.800000011920929
+    - Alpha: 0.699999988079071
       Class: rviz_default_plugins/Map
       Color Scheme: map
       Draw Behind: false
@@ -277,42 +212,20 @@ Visualization Manager:
         Value: /map_updates
       Use Timestamp: false
       Value: true
-    - Alpha: 1
-      Axes Length: 1
-      Axes Radius: 0.10000000149011612
-      Class: rviz_default_plugins/Pose
-      Color: 255; 25; 0
-      Enabled: true
-      Head Length: 0.30000001192092896
-      Head Radius: 0.10000000149011612
-      Name: Pose
-      Shaft Length: 1
-      Shaft Radius: 0.05000000074505806
-      Shape: Arrow
+    - Class: rviz_default_plugins/Image
+      Enabled: false
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Image
+      Normalize Range: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
-        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /goal_pose
-      Value: true
-    - Alpha: 1
-      Class: nav2_rviz_plugins/ParticleCloud
-      Color: 255; 25; 0
-      Enabled: true
-      Max Arrow Length: 0.30000001192092896
-      Min Arrow Length: 0.019999999552965164
-      Name: ParticleCloud
-      Shape: Arrow (Flat)
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        Filter size: 10
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /particle_cloud
-      Value: true
+        Value: /camera/image
+      Value: false
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -347,7 +260,6 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: initialpose
-    - Class: nav2_rviz_plugins/GoalTool
   Transformation:
     Current:
       Class: rviz_default_plugins/TF
@@ -355,41 +267,37 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 17.626239776611328
+      Distance: 7.980019569396973
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 2.4143455028533936
-        Y: 0.47824954986572266
-        Z: 6.247005939483643
+        X: -0.35606998205184937
+        Y: -0.21886380016803741
+        Z: -0.19477394223213196
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.4947963953018188
+      Pitch: 1.4449992179870605
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz)
-      Yaw: 3.140003204345703
+      Yaw: 3.1299960613250732
     Saved: ~
 Window Geometry:
   Displays:
     collapsed: false
-  Height: 800
+  Height: 704
   Hide Left Dock: false
   Hide Right Dock: false
   Image:
     collapsed: false
-  Navigation 2:
-    collapsed: false
-  QMainWindow State: 000000ff00000000fd000000020000000000000217000002c6fc0200000004fb000000100044006900730070006c006100790073010000003d00000187000000c900fffffffb0000000a0056006900650077007300000001b2000000f1000000a400fffffffb000000220053006c0061006d0054006f006f006c0062006f00780050006c007500670069006e0000000133000001d00000018500fffffffb00000018004e0061007600690067006100740069006f006e0020003201000001ca000001390000013900ffffff0000000100000140000002c6fc0200000002fb0000000a0049006d006100670065010000003d000000f90000002800fffffffb0000000a00560069006500770073010000013c000001c7000000a400ffffff0000029d000002c600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
-  SlamToolboxPlugin:
-    collapsed: false
+  QMainWindow State: 000000ff00000000fd00000001000000000000015600000266fc0200000003fb000000100044006900730070006c006100790073010000003d00000266000000c900fffffffb0000000a0056006900650077007300000001b2000000f1000000a400fffffffb0000000a0049006d006100670065000000019b000001080000002800ffffff000003fa0000026600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Views:
     collapsed: false
-  Width: 1536
+  Width: 1366
   X: 0
   Y: 27

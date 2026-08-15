@@ -21,12 +21,12 @@ def generate_launch_description():
     )
 
     world_arg = DeclareLaunchArgument(
-        'world', default_value='industrial-warehouse.sdf',
+        'world', default_value='nav.sdf',
         description='Name of the Gazebo world file to load'
     )
 
     model_arg = DeclareLaunchArgument(
-        'model', default_value='slam_bot.urdf',
+        'model', default_value='mogi_bot.urdf.xacro',
         description='Name of the URDF description to load'
     )
 
@@ -35,12 +35,6 @@ def generate_launch_description():
         "urdf",
         LaunchConfiguration('model')  
     ])
-
-    interactive_marker_config_file_path = os.path.join(
-        get_package_share_directory('interactive_marker_twist_server'),
-        'config',
-        'linear.yaml'
-    )
 
     world_launch = IncludeLaunchDescription(
         AnyLaunchDescriptionSource(
@@ -55,7 +49,7 @@ def generate_launch_description():
     rviz_node = Node(
         package='rviz2',
         executable='rviz2',
-        arguments=['-d', os.path.join(pkg_virtual_lab, 'rviz', 'urdf.rviz')],
+        arguments=['-d', os.path.join(pkg_virtual_lab, 'rviz', 'mogi_bot.rviz')],
         condition=IfCondition(LaunchConfiguration('rviz')),
         parameters=[
             {'use_sim_time': True},
@@ -67,9 +61,9 @@ def generate_launch_description():
         package="ros_gz_sim",
         executable="create",
         arguments=[
-            "-name", "my_robot",
+            "-name", "mogi_bot",
             "-topic", "robot_description",
-            "-x", "1.74", "-y", "-8.30", "-z", "0.60", "-Y", "1.57"  # Initial spawn position
+            "-x", "6.31", "-y", "-6.30", "-z", "0.5", "-Y", "1.57"  # Initial spawn position
         ],
         output="screen",
         parameters=[
@@ -132,14 +126,6 @@ def generate_launch_description():
         ]
     )
 
-    interactive_marker_twist_server_node = Node(
-        package='interactive_marker_twist_server',
-        executable='marker_server',
-        name='twist_server_node',
-        parameters=[interactive_marker_config_file_path],
-        output='screen',
-    )
-
     launchDescriptionObject = LaunchDescription()
 
     # launchDescriptionObject.add_action(rviz_launch_arg)
@@ -152,6 +138,5 @@ def generate_launch_description():
     launchDescriptionObject.add_action(gz_bridge_node)
     launchDescriptionObject.add_action(gz_image_bridge_node)
     launchDescriptionObject.add_action(relay_camera_info_node)
-    # launchDescriptionObject.add_action(interactive_marker_twist_server_node)
     
     return launchDescriptionObject
