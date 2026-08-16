@@ -17,28 +17,52 @@
 
 <!--
 PROGRESS UPDATE:
-Replace only these three assets when publishing a new progress update:
-- Images/current_rviz.png
-- Images/current_gazebo.png
-- Videos/current_progress.mp4
+For each new commit, replace only these three things:
+1. Assets/current_gazebo.png
+2. Assets/current_rviz.png
+3. The YouTube video URL below
 
-The README structure does not need to be changed for each progress commit.
+No other changes to this section are required.
 -->
 
 <p align="center">
-  <strong>Project Progress: 60%</strong><br>
-  <progress value="60" max="100">60%</progress>
+  <strong>Project Progress — 60%</strong>
 </p>
 
 <p align="center">
-  <video src="Assets/current_progress.mp4" controls width="720">
-    Current project progress video
-  </video>
+  <svg width="600" height="36" viewBox="0 0 600 36" xmlns="http://www.w3.org/2000/svg">
+    <rect x="0" y="6" width="600" height="24" rx="12" fill="#e9ecef"/>
+    <rect x="0" y="6" width="360" height="24" rx="12" fill="#2da44e"/>
+    <text x="300" y="23" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="600" fill="#ffffff">60%</text>
+  </svg>
+</p>
+
+### Current Gazebo Simulation
+
+<p align="center">
+  <img src="Assets/current_gazebo.png" alt="Current Gazebo simulation" width="800">
+</p>
+
+### Current RViz Visualization
+
+<p align="center">
+  <img src="Assets/current_rviz.png" alt="Current RViz visualization" width="800">
+</p>
+
+### Current Progress Video
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=af4l-Xq_0iQ">
+    <img src="https://img.youtube.com/vi/af4l-Xq_0iQ/maxresdefault.jpg"
+         alt="Watch the current project progress video on YouTube"
+         width="800">
+  </a>
 </p>
 
 <p align="center">
-  <img src="Assets/current_gazebo.png" alt="Current Gazebo simulation" width="48%">
-  <img src="Assets/current_rviz.png" alt="Current RViz visualization" width="48%">
+  <a href="https://www.youtube.com/watch?v=af4l-Xq_0iQ">
+    Watch the current progress video on YouTube
+  </a>
 </p>
 
 ---
