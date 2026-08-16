@@ -2,16 +2,48 @@
 
 > A ROS2-based autonomous four-wheel differential drive mobile robot for localization, mapping, autonomous navigation, exploration, and semantic perception.
 
-![ROS2](https://img.shields.io/badge/ROS2-Humble-blue)
-![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange)
-![Gazebo](https://img.shields.io/badge/Gazebo-Ignition-green)
-![SLAM](https://img.shields.io/badge/SLAM-2D%20LiDAR-red)
-![Docker](https://img.shields.io/badge/Docker-Containerized-blue)
-![License](https://img.shields.io/badge/License-MIT-success)
+<p align="center">
+  <img src="https://img.shields.io/badge/ROS2-Humble-blue" alt="ROS2 Humble">
+  <img src="https://img.shields.io/badge/Ubuntu-22.04-orange" alt="Ubuntu 22.04">
+  <img src="https://img.shields.io/badge/Gazebo-Ignition-green" alt="Gazebo Ignition">
+  <img src="https://img.shields.io/badge/SLAM-2D%20LiDAR-red" alt="2D LiDAR SLAM">
+  <img src="https://img.shields.io/badge/Docker-Containerized-blue" alt="Docker">
+  <img src="https://img.shields.io/badge/License-MIT-success" alt="MIT License">
+</p>
 
 ---
 
-## 📖 Overview
+## Current Progress
+
+<!--
+PROGRESS UPDATE:
+Replace only these three assets when publishing a new progress update:
+- Images/current_rviz.png
+- Images/current_gazebo.png
+- Videos/current_progress.mp4
+
+The README structure does not need to be changed for each progress commit.
+-->
+
+<p align="center">
+  <strong>Project Progress: 60%</strong><br>
+  <progress value="60" max="100">60%</progress>
+</p>
+
+<p align="center">
+  <video src="Assets/current_progress.mp4" controls width="720">
+    Current project progress video
+  </video>
+</p>
+
+<p align="center">
+  <img src="Assets/current_gazebo.png" alt="Current Gazebo simulation" width="48%">
+  <img src="Assets/current_rviz.png" alt="Current RViz visualization" width="48%">
+</p>
+
+---
+
+## Overview
 
 This project focuses on the development of an **Autonomous Ground Vehicle (AGV)** capable of operating in both indoor and outdoor environments. The robot utilizes **Simultaneous Localization and Mapping (SLAM)**, autonomous exploration, path planning, and deep learning-based semantic perception to navigate unknown environments while building semantically rich maps.
 
@@ -19,27 +51,27 @@ The platform is built entirely on **ROS2**, making it modular, scalable, and sui
 
 ---
 
-## ✨ Features
+## Features
 
-- 🚗 Four-wheel differential drive robot
-- 📍 Real-time localization using 2D LiDAR
-- 🗺️ Simultaneous Localization and Mapping (SLAM)
-- 🌍 Autonomous exploration of unknown environments
-- 🎯 Autonomous navigation with obstacle avoidance
-- 📦 Semantic segmentation using deep learning
-- 📌 Object pose estimation relative to robot frame
-- 🧠 Semantic mapping
-- 📷 Intel RealSense D435i integration
-- 🐳 Dockerized deployment
-- 🔧 Modular ROS 2 architecture
-- 📚 Git-based collaborative development
+- Four-wheel differential drive robot
+- Real-time localization using 2D LiDAR
+- Simultaneous Localization and Mapping (SLAM)
+- Autonomous exploration of unknown environments
+- Autonomous navigation with obstacle avoidance
+- Semantic segmentation using deep learning
+- Object pose estimation relative to the robot frame
+- Semantic mapping
+- Intel RealSense D435i integration
+- Dockerized deployment
+- Modular ROS2 architecture
+- Git-based collaborative development
 
 ---
 
-# Hardware
+## Hardware
 
 | Component | Model |
-|-----------|------|
+|-----------|-------|
 | SBC | NVIDIA Jetson Orin Nano |
 | Camera | Intel RealSense D435i |
 | LiDAR | 2D LiDAR |
@@ -51,7 +83,7 @@ The platform is built entirely on **ROS2**, making it modular, scalable, and sui
 
 ---
 
-# Software Stack
+## Software Stack
 
 - ROS2 Humble
 - Gazebo (Ignition)
@@ -67,71 +99,9 @@ The platform is built entirely on **ROS2**, making it modular, scalable, and sui
 
 ---
 
-# Current Progress
+## Development Roadmap
 
-## ✅ Robot Model's Tf Tree
-
-Below is the tf tree of slam bot which helps to understand how the links are connected with each other
-
-<p align="center">
-
-![Tf_Tree](Images/frames.svg)
-
-</p>
-
----
-
-## ✅ Robot Model Imported into Gazebo
-
-The robot URDF has been successfully imported into a custom Gazebo world.
-
-<p align="center">
-
-![Gazebo Robot](Images/gazebo_robot.png)
-
-</p>
-
----
-
-## ✅ RViz Visualization
-
-Robot model, TF tree and LiDAR scans are successfully visualized in RViz2.
-
-<p align="center">
-
-![RViz](Images/rviz.png)
-
-</p>
-
----
-
-## ✅ RGB Camera Intergration
-
-Successfully integrated rgb camera on the slam bot
- 
-<p align="center">
-
-![RGB Camera](Images/rgb_camera.png)
-
-</p>
-
----
-
-## ✅ Slam Toolbox Integration
-
-Successfully integrated slam toolbox for mapping the environment into a `.pgm` file for slam based navigation
- 
-<p align="center">
-
-![Mapping](Images/mapping.png)
-
-</p>
-
----
-
-# Development Roadmap
-
-## Phase 1 — Robot Description
+### Phase 1 — Robot Description
 
 - [x] Robot URDF
 - [x] Gazebo Simulation
@@ -141,35 +111,27 @@ Successfully integrated slam toolbox for mapping the environment into a `.pgm` f
 - [x] IMU Integration
 - [ ] Differential Drive Controller
 
----
-
-## Phase 2 — Localization & Mapping
+### Phase 2 — Localization & Mapping
 
 - [x] TF Tree
 - [x] Robot Localization
 - [x] SLAM Toolbox
 - [x] Save Maps
 
----
+### Phase 3 — Navigation
 
-## Phase 3 — Navigation
+- [x] Nav2 Stack
+- [x] Global Planner
+- [x] Local Planner
+- [x] Obstacle Avoidance
 
-- [ ] Nav2 Stack
-- [ ] Global Planner
-- [ ] Local Planner
-- [ ] Obstacle Avoidance
-
----
-
-## Phase 4 — Autonomous Exploration
+### Phase 4 — Autonomous Exploration
 
 - [ ] Frontier Detection
 - [ ] Exploration Planner
 - [ ] Automatic Map Completion
 
----
-
-## Phase 5 — Semantic Perception
+### Phase 5 — Semantic Perception
 
 - [x] RealSense Integration
 - [ ] Semantic Segmentation
@@ -177,9 +139,7 @@ Successfully integrated slam toolbox for mapping the environment into a `.pgm` f
 - [ ] Pose Estimation
 - [ ] Semantic Mapping
 
----
-
-## Phase 6 — Deployment
+### Phase 6 — Deployment
 
 - [ ] Docker Support
 - [ ] Jetson Deployment
@@ -188,7 +148,7 @@ Successfully integrated slam toolbox for mapping the environment into a `.pgm` f
 
 ---
 
-# Future Work
+## Future Work
 
 - Multi-floor mapping
 - Dynamic obstacle prediction
@@ -200,15 +160,7 @@ Successfully integrated slam toolbox for mapping the environment into a `.pgm` f
 
 ---
 
-# Gallery
-
-| Gazebo | RViz |
-|---------|------|
-| ![Gazebo](Images/gazebo_robot.png) | ![Rviz](Images/mapping.png) |
-
----
-
-# Authors
+## Authors
 
 - **Amrit Singh**
 - **Yash Dilkhush**
@@ -216,8 +168,3 @@ Successfully integrated slam toolbox for mapping the environment into a `.pgm` f
 - **Dhairya Prajapati**
 - **Vansh Sadadiwala**
 
----
-
-# License
-
-This project is licensed under the MIT License.
