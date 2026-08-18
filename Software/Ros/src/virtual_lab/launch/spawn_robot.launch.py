@@ -21,7 +21,7 @@ def generate_launch_description():
     )
 
     world_arg = DeclareLaunchArgument(
-        'world', default_value='nav.sdf',
+        'world', default_value='room_with_cones.sdf',
         description='Name of the Gazebo world file to load'
     )
 
@@ -63,7 +63,7 @@ def generate_launch_description():
         arguments=[
             "-name", "mogi_bot",
             "-topic", "robot_description",
-            "-x", "6.31", "-y", "-6.30", "-z", "0.5", "-Y", "1.57"  # Initial spawn position
+            "-x", "4.88", "-y", "-6.30", "-z", "0.10", "-Y", "1.57"  # Initial spawn position
         ],
         output="screen",
         parameters=[

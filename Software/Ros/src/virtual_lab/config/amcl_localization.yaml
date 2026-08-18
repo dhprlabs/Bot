@@ -42,5 +42,5 @@ amcl:
 map_server:
   ros__parameters:
     use_sim_time: True
-    yaml_filename: "/home/dhairya/Bot/Software/Ros/src/virtual_lab/maps/mogi_bot_map.yaml"
+    yaml_filename: "/home/dhairya/Bot/Software/Ros/src/virtual_lab/maps/room_with_cones.yaml"
 

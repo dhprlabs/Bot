@@ -57,7 +57,7 @@ def generate_launch_description():
     map_file_path = os.path.join(
         get_package_share_directory('virtual_lab'),
         'maps',
-        'mogi_bot_map.yaml'
+        'room_with_cones.yaml'
     )
 
     # Launch rviz
