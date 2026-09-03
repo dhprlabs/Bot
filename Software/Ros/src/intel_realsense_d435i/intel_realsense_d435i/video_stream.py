@@ -26,7 +26,7 @@ class VideoStream(Node):
 
         self.frame_width = 640
         self.frame_height = 480
-        self.frame_fps = 60
+        self.frame_fps = 30
 
         # Set to True only if you actually need a colorized depth topic
         # for viewing purposes. It costs real CPU time per frame.
@@ -65,9 +65,11 @@ class VideoStream(Node):
     def init_camera(self):
         self.pipeline = rs.pipeline()
         self.config = rs.config()
+        
         self.config.enable_stream(
             rs.stream.color, self.frame_width, self.frame_height,
-            rs.format.bgr8, self.frame_fps)
+            rs.format.mjpeg, self.frame_fps)
+        
         self.config.enable_stream(
             rs.stream.depth, self.frame_width, self.frame_height,
             rs.format.z16, self.frame_fps)
