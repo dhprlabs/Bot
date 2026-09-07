@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'driver_node = servo_motor.driver_node:main'
+            'driver_node = servo_motor.driver_node:main',
+            'mecanum_driver = servo_motor.mecanum_driver:main',
         ],
     },
 )
