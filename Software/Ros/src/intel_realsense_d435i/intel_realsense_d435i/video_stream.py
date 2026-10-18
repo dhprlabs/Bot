@@ -30,7 +30,7 @@ class VideoStream(Node):
 
         # Set to True only if you actually need a colorized depth topic
         # for viewing purposes. It costs real CPU time per frame.
-        self.publish_colorized_depth = False
+        self.publish_colorized_depth = True
 
         self.br = CvBridge()
         self.init_camera()
@@ -66,9 +66,10 @@ class VideoStream(Node):
         self.pipeline = rs.pipeline()
         self.config = rs.config()
         
+        # Change rs.format.mjpeg to rs.format.bgr8
         self.config.enable_stream(
             rs.stream.color, self.frame_width, self.frame_height,
-            rs.format.mjpeg, self.frame_fps)
+            rs.format.bgr8, self.frame_fps)
         
         self.config.enable_stream(
             rs.stream.depth, self.frame_width, self.frame_height,
