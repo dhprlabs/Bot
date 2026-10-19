@@ -43,6 +43,7 @@ def generate_launch_description():
         IncludeLaunchDescription(PythonLaunchDescriptionSource(lidar_launch)),
 
         # MEASURE these on the robot (metres from the robot centre)
-        static_tf('base_link', 'imu_link', 0.0, 0.0, 0.05),
+        # imu_link has its Y-axis pointing forward, so yaw is -90 deg (-1.5707963 rad)
+        static_tf('base_link', 'imu_link', 0.0, 0.0, 0.05, yaw=-1.5707963),
         static_tf('base_link', 'laser', 0.0, 0.0, 0.15),
     ])
