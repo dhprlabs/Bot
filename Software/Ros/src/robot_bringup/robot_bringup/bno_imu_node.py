@@ -5,7 +5,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
 
-import board
+from adafruit_extended_bus import ExtendedI2C
 from adafruit_bno08x import (BNO_REPORT_ACCELEROMETER,
                              BNO_REPORT_GAME_ROTATION_VECTOR,
                              BNO_REPORT_GYROSCOPE)
@@ -16,14 +16,16 @@ class Bno085ImuNode(Node):
     def __init__(self):
         super().__init__('bno_imu_node')
         self.declare_parameter('i2c_address', 0x4A)
+        self.declare_parameter('i2c_bus', 7)
         self.declare_parameter('frame_id', 'imu_link')
         self.declare_parameter('rate_hz', 50.0)
 
         addr = self.get_parameter('i2c_address').get_parameter_value().integer_value
+        bus  = self.get_parameter('i2c_bus').get_parameter_value().integer_value
         self.frame_id = self.get_parameter('frame_id').get_parameter_value().string_value
         rate = self.get_parameter('rate_hz').get_parameter_value().double_value
 
-        self.sensor = BNO08X_I2C(board.I2C(), address=addr)
+        self.sensor = BNO08X_I2C(ExtendedI2C(bus), address=addr)
         self.sensor.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
         self.sensor.enable_feature(BNO_REPORT_GYROSCOPE)
         self.sensor.enable_feature(BNO_REPORT_ACCELEROMETER)

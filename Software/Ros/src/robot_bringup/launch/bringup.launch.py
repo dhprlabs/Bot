@@ -2,11 +2,9 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 
 def static_tf(parent, child, x, y, z, yaw=0.0):
@@ -24,15 +22,19 @@ def generate_launch_description():
         get_package_share_directory('rp_lidar_c1'), 'launch', 'sllidar_c1_launch.py')
 
     return LaunchDescription([
-        DeclareLaunchArgument('imu_address', default_value='74'),  # 0x4A=74, 0x4B=75
-
         Node(package='servo_motor', executable='mecanum_driver',
              name='mecanum_driver_node', output='screen'),
 
-        Node(package='robot_bringup', executable='bno_imu_node',
+        Node(package='bno08x_driver', executable='bno08x_driver',
              name='bno_imu_node', output='screen',
-             parameters=[{'i2c_address': ParameterValue(
-                 LaunchConfiguration('imu_address'), value_type=int)}]),
+             parameters=[{
+                 'i2c.bus': '/dev/i2c-7',
+                 'i2c.address': '0x4A',
+                 'frame_id': 'imu_link',
+                 'publish.imu.rate': 50,
+                 'publish.magnetic_field.enabled': False,
+             }],
+             remappings=[('/imu', '/imu/data')]),
 
         Node(package='robot_localization', executable='ekf_node',
              name='ekf_filter_node', output='screen', parameters=[ekf_yaml],

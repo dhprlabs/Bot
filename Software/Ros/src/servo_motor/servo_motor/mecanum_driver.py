@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
+import math
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32MultiArray
 
 from .st3215 import ST3215
-
-import math
-from nav_msgs.msg import Odometry
-from .group_sync_write import GroupSyncWrite
-from .values import STS_GOAL_SPEED_L, MAX_SPEED, COMM_SUCCESS
 
 STEPS_PER_REV = 4096.0
 
@@ -36,15 +33,14 @@ class MecanumDriverNode(Node):
         self.declare_parameter('wheel_base_x', 0.0665)    # half distance between front/rear axles
         self.declare_parameter('wheel_base_y', 0.075)     # half distance between left/right wheels
 
-        self.declare_parameter('max_speed_scale', STEPS_PER_REV / (2.0 * math.pi))
+        # speed_scale: servo speed units per (m/s). 1500 is a good direct value for ST3215.
+        self.declare_parameter('max_speed_scale', 1500)
 
         # Limits / timing
         self.declare_parameter('max_servo_speed', 3000)   # clamp, ST3215 tops out around here
-        self.declare_parameter('control_rate_hz', 30.0)   # how often servos are updated
+        self.declare_parameter('control_rate_hz', 20.0)   # how often servos are updated
         self.declare_parameter('cmd_timeout_sec', 0.6)    # stop if no /cmd_vel for this long
         self.declare_parameter('telemetry_period_sec', 2.0)
-        
-        self.declare_parameter('use_sync_write', True)
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('base_frame', 'base_link')
 
@@ -62,14 +58,13 @@ class MecanumDriverNode(Node):
         self.wheel_radius = self.get_parameter('wheel_radius').get_parameter_value().double_value
         self.lx = self.get_parameter('wheel_base_x').get_parameter_value().double_value
         self.ly = self.get_parameter('wheel_base_y').get_parameter_value().double_value
-        self.speed_scale = self.get_parameter('max_speed_scale').get_parameter_value().double_value
-        self.use_sync_write = self.get_parameter('use_sync_write').get_parameter_value().bool_value
-        self.odom_frame = self.get_parameter('odom_frame').get_parameter_value().string_value
-        self.base_frame = self.get_parameter('base_frame').get_parameter_value().string_value
+        self.speed_scale = self.get_parameter('max_speed_scale').get_parameter_value().integer_value
         self.max_servo_speed = self.get_parameter('max_servo_speed').get_parameter_value().integer_value
         control_rate = self.get_parameter('control_rate_hz').get_parameter_value().double_value
         self.cmd_timeout_sec = self.get_parameter('cmd_timeout_sec').get_parameter_value().double_value
         telemetry_period = self.get_parameter('telemetry_period_sec').get_parameter_value().double_value
+        self.odom_frame = self.get_parameter('odom_frame').get_parameter_value().string_value
+        self.base_frame = self.get_parameter('base_frame').get_parameter_value().string_value
 
         self.motor_ids = [self.fl_id, self.fr_id, self.rl_id, self.rr_id]
 
@@ -86,12 +81,6 @@ class MecanumDriverNode(Node):
             self.servo.SetMode(mid, 1)
             self.servo.StartServo(mid)
 
-        self.sync_speed = GroupSyncWrite(self.servo, STS_GOAL_SPEED_L, 2)
-        self.x = 0.0
-        self.y = 0.0
-        self.yaw = 0.0
-        self.last_odom_time = self.get_clock().now()
-
         # Latest command (the callback only stores it; the control loop writes to the bus)
         self.vx = 0.0
         self.vy = 0.0
@@ -99,6 +88,12 @@ class MecanumDriverNode(Node):
         self.last_cmd_time = self.get_clock().now()
         self.last_speeds = None   # last speeds actually sent to the servos
         self.moving = False
+
+        # Odometry state
+        self.x = 0.0
+        self.y = 0.0
+        self.yaw = 0.0
+        self.last_odom_time = self.get_clock().now()
 
         # Depth 1: never build up a backlog of old commands
         self.cmd_vel_sub = self.create_subscription(Twist, '/cmd_vel', self.cmd_vel_callback, 1)
@@ -119,80 +114,72 @@ class MecanumDriverNode(Node):
         m = self.max_servo_speed
         return max(-m, min(m, v))
 
-    def write_speeds(self, speeds):
-        """speeds = (fl, fr, rl, rr) signed servo units, direction already applied."""
-        if self.use_sync_write:
-            self.sync_speed.clearParam()
-            for mid, s in zip(self.motor_ids, speeds):
-                a = min(abs(int(s)), MAX_SPEED)
-                lo = self.servo.sts_lobyte(a)
-                hi = self.servo.sts_hibyte(a)
-                if s < 0:
-                    hi |= 0x80
-                self.sync_speed.addParam(mid, [lo, hi])
-            if self.sync_speed.txPacket() == COMM_SUCCESS:
-                return
-            self.get_logger().warn("[BUS]: sync write failed, using Rotate()",
-                                    throttle_duration_sec=2.0)
-        for mid, s in zip(self.motor_ids, speeds):
-            self.servo.Rotate(mid, s)
-
-        def stop_all(self):
-        self.write_speeds((0, 0, 0, 0))
+    def stop_all(self):
+        for mid in self.motor_ids:
+            self.servo.Rotate(mid, 0)
         self.last_speeds = (0, 0, 0, 0)
         self.moving = False
 
-        def control_loop(self):
+    def control_loop(self):
         now = self.get_clock().now()
         elapsed = (now - self.last_cmd_time).nanoseconds / 1e9
 
-        try:
-            if elapsed > self.cmd_timeout_sec:
-                if self.moving:
-                    self.stop_all()
-            else:
-                k = self.lx + self.ly
-                fl = self.vx - self.vy - k * self.wz
-                fr = self.vx + self.vy + k * self.wz
-                rl = self.vx + self.vy - k * self.wz
-                rr = self.vx - self.vy + k * self.wz
+        # Watchdog: stop once, not repeatedly
+        if elapsed > self.cmd_timeout_sec:
+            if self.moving:
+                self.stop_all()
+            self.update_odometry(now)
+            return
 
-                fl_s = self.fl_dir * self.clamp(int((fl / self.wheel_radius) * self.speed_scale))
-                fr_s = self.fr_dir * self.clamp(int((fr / self.wheel_radius) * self.speed_scale))
-                rl_s = self.rl_dir * self.clamp(int((rl / self.wheel_radius) * self.speed_scale))
-                rr_s = self.rr_dir * self.clamp(int((rr / self.wheel_radius) * self.speed_scale))
-                speeds = (fl_s, fr_s, rl_s, rr_s)
+        # Standard mecanum inverse kinematics (wheel linear speed, m/s)
+        k = self.lx + self.ly
+        fl = self.vx - self.vy - k * self.wz
+        fr = self.vx + self.vy + k * self.wz
+        rl = self.vx + self.vy - k * self.wz
+        rr = self.vx - self.vy + k * self.wz
 
-                if speeds != self.last_speeds:
-                    self.write_speeds(speeds)
-                    self.last_speeds = speeds
-                self.moving = any(speeds)
-        except Exception as e:
-            self.get_logger().error(f"[BUS]: write failed: {e}", throttle_duration_sec=2.0)
+        # Wheel linear speed -> servo speed units, clamped, with per-wheel direction
+        fl_speed = self.fl_dir * self.clamp(int((fl / self.wheel_radius) * self.speed_scale))
+        fr_speed = self.fr_dir * self.clamp(int((fr / self.wheel_radius) * self.speed_scale))
+        rl_speed = self.rl_dir * self.clamp(int((rl / self.wheel_radius) * self.speed_scale))
+        rr_speed = self.rr_dir * self.clamp(int((rr / self.wheel_radius) * self.speed_scale))
+        speeds = (fl_speed, fr_speed, rl_speed, rr_speed)
 
-        self.update_odometry(now)   # always runs, even when stopped
+        # Only talk to the bus when something changed
+        if speeds != self.last_speeds:
+            self.servo.Rotate(self.fl_id, fl_speed)
+            self.servo.Rotate(self.fr_id, fr_speed)
+            self.servo.Rotate(self.rl_id, rl_speed)
+            self.servo.Rotate(self.rr_id, rr_speed)
+            self.last_speeds = speeds
 
-        def update_odometry(self, now):
+        self.moving = any(speeds)
+        self.update_odometry(now)
+
+    def update_odometry(self, now):
         dt = (now - self.last_odom_time).nanoseconds / 1e9
         self.last_odom_time = now
         if dt <= 0.0 or dt > 1.0:
             return
 
         sp = self.last_speeds or (0, 0, 0, 0)
-        to_ms = (2.0 * math.pi / STEPS_PER_REV) * self.wheel_radius
+        # Convert servo speed units back to wheel linear speed (m/s)
+        # sp values already have direction baked in; divide out the direction to get magnitude,
+        # then apply the correct sign for kinematics.
+        to_ms = self.wheel_radius / self.speed_scale
         fl = sp[0] * self.fl_dir * to_ms
         fr = sp[1] * self.fr_dir * to_ms
         rl = sp[2] * self.rl_dir * to_ms
         rr = sp[3] * self.rr_dir * to_ms
 
         k = self.lx + self.ly
-        vx = (fl + fr + rl + rr) / 4.0
-        vy = -((-fl + fr + rl - rr) / 4.0)       # undo the vy flip from cmd_vel_callback
-        wz = (-fl + fr - rl + rr) / (4.0 * k)
+        vx  = ( fl + fr + rl + rr) / 4.0
+        vy  = (-fl + fr + rl - rr) / 4.0   # note: already in robot frame, no vy flip needed here
+        wz  = (-fl + fr - rl + rr) / (4.0 * k)
 
         yaw_mid = self.yaw + 0.5 * wz * dt
-        self.x += (vx * math.cos(yaw_mid) - vy * math.sin(yaw_mid)) * dt
-        self.y += (vx * math.sin(yaw_mid) + vy * math.cos(yaw_mid)) * dt
+        self.x   += (vx * math.cos(yaw_mid) - vy * math.sin(yaw_mid)) * dt
+        self.y   += (vx * math.sin(yaw_mid) + vy * math.cos(yaw_mid)) * dt
         self.yaw += wz * dt
 
         msg = Odometry()
@@ -203,17 +190,17 @@ class MecanumDriverNode(Node):
         msg.pose.pose.position.y = self.y
         msg.pose.pose.orientation.z = math.sin(self.yaw / 2.0)
         msg.pose.pose.orientation.w = math.cos(self.yaw / 2.0)
-        msg.twist.twist.linear.x = vx
-        msg.twist.twist.linear.y = vy
+        msg.twist.twist.linear.x  = vx
+        msg.twist.twist.linear.y  = vy
         msg.twist.twist.angular.z = wz
 
-        pose_cov = [0.0] * 36
+        pose_cov  = [0.0] * 36
         twist_cov = [0.0] * 36
         for i, v in zip((0, 7, 14, 21, 28, 35), (0.05, 0.05, 1e6, 1e6, 1e6, 0.2)):
             pose_cov[i] = v
         for i, v in zip((0, 7, 14, 21, 28, 35), (0.01, 0.04, 1e6, 1e6, 1e6, 0.1)):
             twist_cov[i] = v
-        msg.pose.covariance = pose_cov
+        msg.pose.covariance  = pose_cov
         msg.twist.covariance = twist_cov
         self.odom_pub.publish(msg)
 
@@ -251,13 +238,15 @@ class MecanumDriverNode(Node):
 
 def main(args=None):
     rclpy.init(args=args)
+    node = MecanumDriverNode()
     try:
-        node = MecanumDriverNode()
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
-        rclpy.shutdown()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
