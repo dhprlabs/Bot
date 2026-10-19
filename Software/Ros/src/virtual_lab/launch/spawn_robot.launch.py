@@ -63,7 +63,7 @@ def generate_launch_description():
         arguments=[
             "-name", "mogi_bot",
             "-topic", "robot_description",
-            "-x", "4.88", "-y", "-6.30", "-z", "0.10", "-Y", "1.57"  # Initial spawn position
+            "-x", "4.88", "-y", "0.39", "-z", "0.10", "-Y", "1.57"  # Initial spawn position
         ],
         output="screen",
         parameters=[
