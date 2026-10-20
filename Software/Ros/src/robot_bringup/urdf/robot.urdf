@@ -1,0 +1,94 @@
+<?xml version="1.0"?>
+<!--
+  Frame convention (REP-103): X forward, Y left, Z up.
+  All joint origins are expressed in base_link (SolidWorks base_link_CS).
+
+  CAD name                     -> URDF name
+  Base_link_Bottom_Center      -> base_link
+  Lidar_Bottom_Center          -> lidar_link   (driver publishes frame_id='laser', TF: base_link->laser)
+  Camera_CS                    -> camera_link
+  Imu_ Bottom_center           -> imu_link
+  Front_Right_wheel_center     -> front_left_wheel_link   (y > 0 is LEFT in ROS)
+  Bottom_Right_wheel_center    -> rear_left_wheel_link
+  Front_Left_wheel_center      -> front_right_wheel_link
+  Bottom_Left_wheel_center     -> rear_right_wheel_link
+
+  NOTE: bringup.launch.py publishes static TFs matching these origins.
+  Wheel base geometry in mecanum_driver uses EMPIRICALLY calibrated values
+  (lx=0.0772m, ly=0.0871m) which differ from raw CAD geometry (lx=0.0655m, ly=0.1008m)
+  to account for actual roller contact physics.
+
+  IMU: Mounted upside-down (roll=pi) with sensor Y-axis pointing robot forward (+X).
+       rpy in URDF = (pi, 0, pi/2). Driver yaw correction = -pi/2 applied in bringup TF
+       (yaw=-1.5707963) which experimentally produces correct orientation output.
+-->
+<robot name="my_robot">
+
+  <link name="base_link"/>
+
+  <!-- LiDAR (RPLidar C1). z = 0.1655 (bottom of housing, from CAD)
+       + 0.0298 (scan-plane height above the bottom, from datasheet).
+       Note: sllidar_ros2 driver uses frame_id='laser'. The static TF
+       base_link -> laser uses these coordinates. -->
+  <link name="lidar_link"/>
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar_link"/>
+    <origin xyz="0.062147 0.000000 0.195300" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Camera (RealSense D435i). X = lens normal, tilted down 30.96 deg (pitch -0.54042 rad).
+       y=-0.000054 is effectively centred. -->
+  <link name="camera_link"/>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.089194 -0.000054 0.126412" rpy="0 -0.540420 0"/>
+  </joint>
+
+  <!-- IMU (BNO085): chip is right-side up. Sensor Y -> robot forward (+X),
+       sensor Z -> robot up (+Z, verified: accel Z = +9.65 m/s² when flat),
+       sensor X -> robot right (-Y, follows from right-hand rule: Z=X×Y).
+       This is a pure yaw=-90° rotation (Rz(-pi/2)), no roll or pitch. -->
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0.035947 0.045000 0.054000" rpy="0 0 -1.570796"/>
+  </joint>
+
+  <!-- Wheels: axis +Y, so positive rotation drives the robot forward.
+       Wheel radius = 0.04m. Mecanum roller geometry handled in mecanum_driver.py. -->
+  <link name="front_left_wheel_link"/>
+  <joint name="front_left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_left_wheel_link"/>
+    <origin xyz="0.065503 0.100800 0.017279" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="rear_left_wheel_link"/>
+  <joint name="rear_left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_left_wheel_link"/>
+    <origin xyz="-0.065595 0.100800 0.017276" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="front_right_wheel_link"/>
+  <joint name="front_right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_right_wheel_link"/>
+    <origin xyz="0.065489 -0.100800 0.017276" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+  <link name="rear_right_wheel_link"/>
+  <joint name="rear_right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_right_wheel_link"/>
+    <origin xyz="-0.065609 -0.100800 0.017279" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+
+</robot>

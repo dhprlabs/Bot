@@ -7,11 +7,11 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 
 
-def static_tf(parent, child, x, y, z, yaw=0.0):
+def static_tf(parent, child, x, y, z, roll=0.0, pitch=0.0, yaw=0.0):
     return Node(
         package='tf2_ros', executable='static_transform_publisher',
         arguments=['--x', str(x), '--y', str(y), '--z', str(z),
-                   '--roll', '0', '--pitch', '0', '--yaw', str(yaw),
+                   '--roll', str(roll), '--pitch', str(pitch), '--yaw', str(yaw),
                    '--frame-id', parent, '--child-frame-id', child])
 
 
@@ -42,8 +42,23 @@ def generate_launch_description():
 
         IncludeLaunchDescription(PythonLaunchDescriptionSource(lidar_launch)),
 
-        # MEASURE these on the robot (metres from the robot centre)
-        # imu_link has its Y-axis pointing forward, so yaw is -90 deg (-1.5707963 rad)
-        static_tf('base_link', 'imu_link', 0.0, 0.0, 0.05, yaw=-1.5707963),
-        static_tf('base_link', 'laser', 0.0, 0.0, 0.15),
+        # ── Static transforms (all positions from CAD, REP-103: X-fwd, Y-left, Z-up) ──
+
+        # IMU (BNO085): sensor Y->robot +X (fwd), sensor Z->robot +Z (up, verified by
+        # accel=+9.65 m/s²), sensor X->robot -Y (right, by right-hand rule).
+        # This is a pure -90° yaw rotation. No roll — chip is right-side up.
+        static_tf('base_link', 'imu_link',
+                  x=0.035947, y=0.045000, z=0.054000,
+                  yaw=-1.5707963),
+
+        # LiDAR (RPLidar C1): child frame must be 'laser' to match sllidar_ros2 default.
+        # CAD xyz=(0.0621, 0.0, 0.1953). No rotation — scan plane is horizontal.
+        static_tf('base_link', 'laser',
+                  x=0.062147, y=0.000000, z=0.195300),
+
+        # Camera (RealSense D435i): tilted down 30.96 deg (pitch = -0.5404 rad).
+        # y~0 (centred), x=0.0892 m forward, z=0.1264 m height.
+        static_tf('base_link', 'camera_link',
+                  x=0.089194, y=-0.000054, z=0.126412,
+                  pitch=-0.540420),
     ])
