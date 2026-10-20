@@ -18,9 +18,9 @@
   (lx=0.0772m, ly=0.0871m) which differ from raw CAD geometry (lx=0.0655m, ly=0.1008m)
   to account for actual roller contact physics.
 
-  IMU: Mounted upside-down (roll=pi) with sensor Y-axis pointing robot forward (+X).
-       rpy in URDF = (pi, 0, pi/2). Driver yaw correction = -pi/2 applied in bringup TF
-       (yaw=-1.5707963) which experimentally produces correct orientation output.
+  IMU: Chip is right-side up. Sensor Y -> robot forward (+X), sensor X -> robot right (-Y),
+       sensor Z -> robot up (+Z) — verified: accel Z = +9.65 m/s² when flat.
+       URDF rpy = (0, 0, -pi/2). Bringup TF: yaw=-1.5707963 (pure Rz(-90°), no roll).
 -->
 <robot name="my_robot">
 
@@ -34,7 +34,7 @@
   <joint name="lidar_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lidar_link"/>
-    <origin xyz="0.062147 0.000000 0.195300" rpy="0 0 0"/>
+    <origin xyz="0.062147 0.000000 0.195300" rpy="0 0 3.14159265"/>
   </joint>
 
   <!-- Camera (RealSense D435i). X = lens normal, tilted down 30.96 deg (pitch -0.54042 rad).

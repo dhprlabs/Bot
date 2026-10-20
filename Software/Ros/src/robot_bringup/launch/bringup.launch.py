@@ -52,9 +52,11 @@ def generate_launch_description():
                   yaw=-1.5707963),
 
         # LiDAR (RPLidar C1): child frame must be 'laser' to match sllidar_ros2 default.
-        # CAD xyz=(0.0621, 0.0, 0.1953). No rotation — scan plane is horizontal.
+        # CAD xyz=(0.0621, 0.0, 0.1953). yaw=pi because the lidar's 0° scan direction
+        # faces the robot's BACK — 180° rotation aligns scan X with robot forward (+X).
         static_tf('base_link', 'laser',
-                  x=0.062147, y=0.000000, z=0.195300),
+                  x=0.062147, y=0.000000, z=0.195300,
+                  yaw=3.14159265),
 
         # Camera (RealSense D435i): tilted down 30.96 deg (pitch = -0.5404 rad).
         # y~0 (centred), x=0.0892 m forward, z=0.1264 m height.
