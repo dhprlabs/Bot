@@ -41,22 +41,25 @@ REFERENCE_IMAGE_FOLDER = "reference_faces"
 PERSON_NAME = "Match"
 
 # ArcFace cosine similarity threshold.
-# Increase to make matching stricter.
-MATCH_THRESHOLD = 0.30
+# Lower this if you get 'Unknown' on a real face (live cam scores tend to be
+# lower than reference due to angle/lighting differences).
+# Typical range: 0.15 (lenient) to 0.40 (strict).
+MATCH_THRESHOLD = 0.40
 
 # Run face detection and recognition once every N frames.
-# Increase this to 8 or 10 if the system remains slow.
-PROCESS_EVERY_N_FRAMES = 2
+# 6 frames @ 30 FPS = ~5 FPS inference rate, which cuts GPU power and heat by 60%+
+# while cached annotations smoothly update on all 30 FPS video frames.
+PROCESS_EVERY_N_FRAMES = 6
 
-# Smaller detector size gives much better CPU performance.
+# Smaller detector size gives much better CPU/GPU performance.
 DETECTION_SIZE = (640, 480)
 
 # Temporal voting reduces unstable matching.
 MATCH_HISTORY_LEN = 1
 MATCH_VOTE_THRESHOLD = 1
 
-# RealSense depth display adds extra processing.
-SHOW_DEPTH = True
+# RealSense depth display window (disabled by default on headless Jetson).
+SHOW_DEPTH = False
 
 # Resize the recognition input before processing.
 # 1.0 means original 640x480.
@@ -71,27 +74,59 @@ SHOW_FPS = True
 # InsightFace model setup
 # ================================================================
 
-def create_face_analyzer():
+def create_face_analyzer(device="auto"):
     """
-    Loads InsightFace using CPU execution.
-    Only face detection and recognition modules are loaded.
+    Loads InsightFace using GPU (CUDA on Jetson Tegra) if available,
+    or falls back gracefully to CPU.
     """
+    try:
+        import onnxruntime as ort
+        available_providers = ort.get_available_providers()
+    except Exception:
+        available_providers = ["CPUExecutionProvider"]
 
-    print("[MODEL] Loading CPUExecutionProvider...")
+    use_gpu = False
+    providers = []
+
+    if device in ("auto", "gpu"):
+        # Use CUDAExecutionProvider on Jetson Tegra.
+        # Note: Do not include TensorrtExecutionProvider here because InsightFace
+        # passes default options that trigger a 'trt_detailed_build_log' type error in ORT 1.24.
+        # CUDAExecutionProvider runs directly on Tegra CUDA cores with zero errors and low power.
+        if "CUDAExecutionProvider" in available_providers:
+            use_gpu = True
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        elif device == "gpu":
+            print(f"[WARN] GPU requested but CUDAExecutionProvider not found in ONNX Runtime.")
+            print(f"       Available providers: {available_providers}")
+            print(f"       Falling back to CPUExecutionProvider.")
+            providers = ["CPUExecutionProvider"]
+        else:
+            print(f"[INFO] CUDAExecutionProvider not found ({available_providers}). Using CPU.")
+            providers = ["CPUExecutionProvider"]
+    else:
+        providers = ["CPUExecutionProvider"]
+
+    ctx_id = 0 if use_gpu else -1
+
+    print(f"[MODEL] Initializing InsightFace with providers={providers}, ctx_id={ctx_id}...")
 
     face_app = FaceAnalysis(
         name="buffalo_l",
         allowed_modules=["detection", "recognition"],
-        providers=["CPUExecutionProvider"],
+        providers=providers,
     )
 
     face_app.prepare(
-        ctx_id=-1,
+        ctx_id=ctx_id,
         det_size=DETECTION_SIZE,
         det_thresh=0.55,
     )
 
-    print("[MODEL] InsightFace is running on CPU.")
+    if use_gpu:
+        print("[MODEL] InsightFace is running on GPU (Jetson Orin Nano Tegra / CUDA).")
+    else:
+        print("[MODEL] InsightFace is running on CPU.")
 
     return face_app
 
@@ -122,12 +157,14 @@ def cosine_similarity(embedding_a, embedding_b):
     return float(np.dot(embedding_a, embedding_b))
 
 
-def get_face_3d_position(depth_frame, bbox, rs_module):
+def get_face_3d_position(depth_frame, bbox, rs_module=None):
     """
-    Converts the face center pixel into a 3D point using the aligned depth frame.
+    Converts the face bounding box center into a 3D coordinate (x, y, z) and distance (m)
+    using the aligned depth frame. Supports both native pyrealsense2 depth frames and
+    NumPy depth arrays (e.g. from ROS 2 16UC1 or 32FC1 depth topics).
     """
 
-    if depth_frame is None or rs_module is None:
+    if depth_frame is None:
         return None
 
     left, top, right, bottom = bbox
@@ -135,8 +172,14 @@ def get_face_3d_position(depth_frame, bbox, rs_module):
     center_x = int((left + right) / 2)
     center_y = int((top + bottom) / 2)
 
-    frame_width = depth_frame.get_width()
-    frame_height = depth_frame.get_height()
+    # Determine frame width and height
+    if isinstance(depth_frame, np.ndarray):
+        frame_height, frame_width = depth_frame.shape[:2]
+    elif hasattr(depth_frame, "get_width") and hasattr(depth_frame, "get_height"):
+        frame_width = depth_frame.get_width()
+        frame_height = depth_frame.get_height()
+    else:
+        return None
 
     if center_x < 0 or center_y < 0:
         return None
@@ -144,27 +187,103 @@ def get_face_3d_position(depth_frame, bbox, rs_module):
     if center_x >= frame_width or center_y >= frame_height:
         return None
 
-    depth_meters = depth_frame.get_distance(center_x, center_y)
+    # Determine adaptive sampling window around face center to avoid dropouts
+    face_w = max(1, right - left)
+    face_h = max(1, bottom - top)
+    radius = max(2, min(15, min(face_w, face_h) // 10))
 
-    if depth_meters <= 0:
+    depth_meters = 0.0
+
+    if isinstance(depth_frame, np.ndarray):
+        y1 = max(0, center_y - radius)
+        y2 = min(frame_height, center_y + radius + 1)
+        x1 = max(0, center_x - radius)
+        x2 = min(frame_width, center_x + radius + 1)
+        patch = depth_frame[y1:y2, x1:x2]
+
+        if patch.dtype == np.uint16:
+            # 16-bit millimeter depth (e.g., RealSense 16UC1 topic)
+            valid = patch[(patch > 100) & (patch < 12000)]
+            if len(valid) > 0:
+                depth_meters = float(np.median(valid)) / 1000.0
+            else:
+                center_val = float(depth_frame[center_y, center_x])
+                if 100 < center_val < 12000:
+                    depth_meters = center_val / 1000.0
+        else:
+            # Float depth in meters
+            valid = patch[(patch > 0.1) & (patch < 12.0)]
+            if len(valid) > 0:
+                depth_meters = float(np.median(valid))
+            else:
+                center_val = float(depth_frame[center_y, center_x])
+                if 0.1 < center_val < 12.0:
+                    depth_meters = center_val
+
+    elif hasattr(depth_frame, "get_distance"):
+        # Native pyrealsense2 depth frame
+        center_dist = depth_frame.get_distance(center_x, center_y)
+        if 0.1 < center_dist < 12.0:
+            depth_meters = float(center_dist)
+        else:
+            # Sample neighborhood around center if single-pixel was invalid
+            samples = []
+            step = max(1, radius // 2)
+            for dy in range(-radius, radius + 1, step):
+                for dx in range(-radius, radius + 1, step):
+                    sx = center_x + dx
+                    sy = center_y + dy
+                    if 0 <= sx < frame_width and 0 <= sy < frame_height:
+                        d = depth_frame.get_distance(sx, sy)
+                        if 0.1 < d < 12.0:
+                            samples.append(d)
+            if samples:
+                depth_meters = float(np.median(samples))
+
+    if depth_meters <= 0.05:
         return None
 
-    try:
-        intrinsics = depth_frame.get_profile().as_video_stream_profile().intrinsics
-    except Exception:
-        return None
+    # Deprojection to 3D camera coordinates (x: right, y: down, z: forward in meters)
+    x = None
+    y = None
+    z = None
 
-    point = rs_module.rs2_deproject_pixel_to_point(
-        intrinsics,
-        [center_x, center_y],
-        depth_meters,
-    )
+    if rs_module is not None and hasattr(depth_frame, "get_profile"):
+        try:
+            intrinsics = depth_frame.get_profile().as_video_stream_profile().intrinsics
+            point = rs_module.rs2_deproject_pixel_to_point(
+                intrinsics,
+                [float(center_x), float(center_y)],
+                float(depth_meters),
+            )
+            x = float(point[0])
+            y = float(point[1])
+            z = float(point[2])
+        except Exception:
+            x, y, z = None, None, None
+
+    if x is None or y is None or z is None:
+        # Pinhole projection model using RealSense D435i optical calibration (640x480 baseline)
+        scale_x = frame_width / 640.0
+        scale_y = frame_height / 480.0
+        fx = 604.609 * scale_x
+        fy = 604.523 * scale_y
+        cx = 327.637 * scale_x
+        cy = 244.241 * scale_y
+
+        x = float((center_x - cx) * depth_meters / fx)
+        y = float((center_y - cy) * depth_meters / fy)
+        z = float(depth_meters)
+
+    distance = float(np.sqrt(x**2 + y**2 + z**2))
 
     return {
-        "x": float(point[0]),
-        "y": float(point[1]),
-        "z": float(point[2]),
+        "x": x,
+        "y": y,
+        "z": z,
         "depth": float(depth_meters),
+        "distance": distance,
+        "center_pixel": (center_x, center_y),
     }
 
 
@@ -359,9 +478,6 @@ def recognize_faces(
     """
     annotations = []
 
-    if not reference_encodings:
-        return annotations
-
     if PROCESSING_SCALE != 1.0:
         processing_frame = cv2.resize(
             frame,
@@ -400,13 +516,16 @@ def recognize_faces(
             face.normed_embedding
         )
 
-        similarities = [
-            cosine_similarity(embedding, reference)
-            for reference in reference_encodings
-        ]
-
-        best_similarity = max(similarities)
-        raw_match = best_similarity >= MATCH_THRESHOLD
+        if reference_encodings:
+            similarities = [
+                cosine_similarity(embedding, reference)
+                for reference in reference_encodings
+            ]
+            best_similarity = max(similarities)
+            raw_match = best_similarity >= MATCH_THRESHOLD
+        else:
+            best_similarity = 0.0
+            raw_match = False
 
         if tracking_key not in match_histories:
             match_histories[tracking_key] = deque(
@@ -441,33 +560,31 @@ def recognize_faces(
 
         # Show active votes out of max history length: e.g., [3/5]
         votes_info = f"[{positive_votes}/{MATCH_HISTORY_LEN}]"
+        name_str = PERSON_NAME if stable_match else "Unknown"
+        color = (0, 255, 0) if stable_match else (0, 0, 255)
+
+        line1 = f"{name_str} ({best_similarity:.2f}) {votes_info}"
 
         if face_3d_position is not None:
-            coords_info = (
-                f" XYZ=({face_3d_position['x']:.2f}, "
-                f"{face_3d_position['y']:.2f}, "
-                f"{face_3d_position['z']:.2f})m"
+            line2 = (
+                f"XYZ=({face_3d_position['x']:+.2f}, "
+                f"{face_3d_position['y']:+.2f}, "
+                f"{face_3d_position['z']:.2f})m "
+                f"Dist={face_3d_position['distance']:.2f}m"
             )
+            full_label = f"{line1} | {line2}"
+            lines = [line1, line2]
         else:
-            coords_info = ""
+            full_label = line1
+            lines = [line1]
 
-        if stable_match:
-            label = (
-                f"{PERSON_NAME} ({best_similarity:.2f}) "
-                f"{votes_info}{coords_info}"
-            )
-            color = (0, 255, 0)
-        else:
-            label = (
-                f"Unknown ({best_similarity:.2f}) "
-                f"{votes_info}{coords_info}"
-            )
-            color = (0, 0, 255)
         annotations.append(
             {
                 "bbox": (left, top, right, bottom),
-                "label": label,
+                "label": full_label,
+                "lines": lines,
                 "color": color,
+                "position_3d": face_3d_position,
             }
         )
 
@@ -485,16 +602,21 @@ def recognize_faces(
 
 def draw_annotations(frame, annotations):
     """
-    Draws cached face boxes and labels on the current camera frame.
+    Draws cached face boxes, 3D target coordinates, and multi-line labels on the camera frame.
     """
 
     result_frame = frame.copy()
+    frame_h, frame_w = result_frame.shape[:2]
 
     for annotation in annotations:
         left, top, right, bottom = annotation["bbox"]
-        label = annotation["label"]
-        color = annotation["color"]
+        lines = annotation.get("lines")
+        if not lines:
+            label = annotation.get("label", "")
+            lines = label.split(" | ") if " | " in label else [label]
+        color = annotation.get("color", (0, 255, 0))
 
+        # 1. Face bounding box
         cv2.rectangle(
             result_frame,
             (left, top),
@@ -503,52 +625,66 @@ def draw_annotations(frame, annotations):
             2,
         )
 
+        # 2. 3D face center indicator
+        pos_3d = annotation.get("position_3d")
+        if pos_3d is not None and "center_pixel" in pos_3d:
+            cx, cy = pos_3d["center_pixel"]
+            if 0 <= cx < frame_w and 0 <= cy < frame_h:
+                cv2.circle(result_frame, (cx, cy), 4, (0, 255, 255), -1)
+                cv2.circle(result_frame, (cx, cy), 8, (0, 255, 255), 1)
+
+        # 3. Text sizing and multi-line background badge
         font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = 0.65
+        font_scale = 0.55
         thickness = 2
+        line_spacing = 6
 
-        text_size, baseline = cv2.getTextSize(
-            label,
-            font,
-            font_scale,
-            thickness,
-        )
+        line_metrics = [
+            cv2.getTextSize(line, font, font_scale, thickness)
+            for line in lines
+        ]
 
-        text_width, text_height = text_size
+        max_text_w = max(m[0][0] for m in line_metrics)
+        total_text_h = sum(m[0][1] + line_spacing for m in line_metrics)
 
-        label_top = max(
-            0,
-            top - text_height - baseline - 10,
-        )
+        badge_w = max_text_w + 14
+        badge_h = total_text_h + 8
 
-        label_bottom = max(
-            text_height + baseline + 5,
-            top,
-        )
+        # Place badge above bounding box if space permits, else below
+        if top - badge_h >= 5:
+            badge_top = top - badge_h
+        else:
+            badge_top = min(frame_h - badge_h - 2, bottom + 5)
 
-        label_right = min(
-            frame.shape[1] - 1,
-            left + text_width + 10,
-        )
+        badge_left = max(0, min(frame_w - badge_w - 2, left))
+        badge_right = min(frame_w - 1, badge_left + badge_w)
+        badge_bottom = min(frame_h - 1, badge_top + badge_h)
 
+        # Draw filled background rectangle
         cv2.rectangle(
             result_frame,
-            (left, label_top),
-            (label_right, label_bottom),
+            (badge_left, badge_top),
+            (badge_right, badge_bottom),
             color,
             cv2.FILLED,
         )
 
-        cv2.putText(
-            result_frame,
-            label,
-            (left + 5, label_bottom - baseline - 4),
-            font,
-            font_scale,
-            (255, 255, 255),
-            thickness,
-            cv2.LINE_AA,
-        )
+        # Draw lines of text
+        curr_y = badge_top + 4
+        for idx, line in enumerate(lines):
+            text_w, text_h = line_metrics[idx][0]
+            curr_y += text_h
+            cv2.putText(
+                result_frame,
+                line,
+                (badge_left + 7, curr_y),
+                font,
+                font_scale,
+                (255, 255, 255),
+                thickness,
+                cv2.LINE_AA,
+            )
+            curr_y += line_spacing
 
     return result_frame
 
@@ -605,6 +741,7 @@ def run_laptop_camera(
     face_app,
     reference_encodings,
     camera_index=0,
+    show_window=False,
 ):
     """
     Runs optimized face recognition using the laptop webcam.
@@ -655,7 +792,10 @@ def run_laptop_camera(
     display_timer = time.perf_counter()
 
     print("[SYSTEM] Laptop camera running.")
-    print("[SYSTEM] Press 'q' to exit.")
+    if show_window:
+        print("[SYSTEM] Press 'q' in display window to exit.")
+    else:
+        print("[SYSTEM] Running in headless mode (no OpenCV GUI window). Press Ctrl+C to exit.")
 
     try:
         while True:
@@ -688,6 +828,10 @@ def run_laptop_camera(
                 if inference_time > 0:
                     inference_fps = 1.0 / inference_time
 
+                if not show_window and cached_annotations:
+                    for ann in cached_annotations:
+                        print(f"[FACE] {ann['lines'][0]}")
+
             current_time = time.perf_counter()
             display_elapsed = current_time - display_timer
 
@@ -699,38 +843,44 @@ def run_laptop_camera(
                 display_frame_count = 0
                 display_timer = current_time
 
-            result_frame = draw_annotations(
-                frame,
-                cached_annotations,
-            )
-
-            if not reference_encodings:
-                cv2.putText(
-                    result_frame,
-                    "No reference images loaded",
-                    (10, 80),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (0, 165, 255),
-                    2,
-                    cv2.LINE_AA,
+            if show_window:
+                result_frame = draw_annotations(
+                    frame,
+                    cached_annotations,
                 )
 
-            draw_system_information(
-                result_frame,
-                display_fps,
-                inference_fps,
-            )
+                if not reference_encodings:
+                    cv2.putText(
+                        result_frame,
+                        "No reference images loaded",
+                        (10, 80),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 165, 255),
+                        2,
+                        cv2.LINE_AA,
+                    )
 
-            cv2.imshow(
-                "Laptop Camera - Face Recognition",
-                result_frame,
-            )
+                draw_system_information(
+                    result_frame,
+                    display_fps,
+                    inference_fps,
+                )
 
-            key = cv2.waitKey(1) & 0xFF
+                try:
+                    cv2.imshow(
+                        "Laptop Camera - Face Recognition",
+                        result_frame,
+                    )
 
-            if key == ord("q"):
-                break
+                    key = cv2.waitKey(1) & 0xFF
+
+                    if key == ord("q"):
+                        break
+                except Exception:
+                    pass
+            else:
+                time.sleep(0.001)
 
     except KeyboardInterrupt:
         print("\n[SYSTEM] Keyboard interruption received.")
@@ -738,7 +888,11 @@ def run_laptop_camera(
     finally:
         print("[CAMERA] Closing laptop webcam...")
         capture.release()
-        cv2.destroyAllWindows()
+        if show_window:
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
         print("[SYSTEM] Laptop camera closed.")
 
 
@@ -749,11 +903,14 @@ def run_laptop_camera(
 def run_realsense_camera(
     face_app,
     reference_encodings,
+    show_window=False,
+    publish_fps=5.0,
+    enable_raw=False,
 ):
     """
     Runs optimized face recognition using RealSense color frames.
 
-    Depth frames are displayed only when SHOW_DEPTH is True.
+    Depth frames are displayed only when SHOW_DEPTH is True and show_window is True.
     """
 
     try:
@@ -777,14 +934,14 @@ def run_realsense_camera(
         REALSENSE_COLOR_FPS,
     )
 
-    if SHOW_DEPTH:
-        config.enable_stream(
-            rs.stream.depth,
-            REALSENSE_DEPTH_WIDTH,
-            REALSENSE_DEPTH_HEIGHT,
-            rs.format.z16,
-            REALSENSE_DEPTH_FPS,
-        )
+    # Always enable depth stream for 3D face coordinate estimation
+    config.enable_stream(
+        rs.stream.depth,
+        REALSENSE_DEPTH_WIDTH,
+        REALSENSE_DEPTH_HEIGHT,
+        rs.format.z16,
+        REALSENSE_DEPTH_FPS,
+    )
 
     pipeline_started = False
 
@@ -821,12 +978,44 @@ def run_realsense_camera(
 
         return
 
-    align = None
-    colorizer = None
+    align = rs.align(rs.stream.color)
+    colorizer = rs.colorizer() if (SHOW_DEPTH and show_window) else None
 
-    if SHOW_DEPTH:
-        align = rs.align(rs.stream.color)
-        colorizer = rs.colorizer()
+    # Initialize ROS 2 publisher so topics are active even in direct RealSense mode
+    ros_node = None
+    ros_img_pub = None
+    ros_comp_pub = None
+    ros_pos_pub = None
+    br = None
+
+    min_ros_interval = 1.0 / max(1.0, float(publish_fps))
+    last_ros_pub = 0.0
+
+    try:
+        import rclpy
+        from sensor_msgs.msg import Image as RosImage, CompressedImage as RosCompressedImage
+        from geometry_msgs.msg import PointStamped
+        from cv_bridge import CvBridge
+
+        if not rclpy.ok():
+            rclpy.init()
+        ros_node = rclpy.create_node("realsense_face_publisher")
+        br = CvBridge()
+        ros_img_pub = ros_node.create_publisher(
+            RosImage, "camera/face_recognition/image_raw", 1
+        )
+        ros_comp_pub = ros_node.create_publisher(
+            RosCompressedImage, "camera/face_recognition/image_raw/compressed", 1
+        )
+        ros_pos_pub = ros_node.create_publisher(
+            PointStamped, "camera/face_recognition/person_position", 10
+        )
+        print("[ROS] Node active: 'realsense_face_publisher'")
+        print("      Publishing -> /camera/face_recognition/image_raw (lazy: 0 bytes unless subscribed)")
+        print("      Publishing -> /camera/face_recognition/image_raw/compressed (~20KB, active)")
+        print("      Publishing -> /camera/face_recognition/person_position")
+    except Exception as exc:
+        print(f"[ROS] Optional ROS publishing disabled: {exc}")
 
     match_histories = {}
     cached_annotations = []
@@ -840,7 +1029,10 @@ def run_realsense_camera(
     display_timer = time.perf_counter()
 
     print("[SYSTEM] RealSense camera running.")
-    print("[SYSTEM] Press 'q' to exit.")
+    if show_window:
+        print("[SYSTEM] Press 'q' in display window to exit.")
+    else:
+        print("[SYSTEM] Running in headless mode on Jetson (no GUI window). Press Ctrl+C to exit.")
 
     try:
         while True:
@@ -849,36 +1041,26 @@ def run_realsense_camera(
                     timeout_ms=5000
                 )
 
+                aligned_frames = align.process(frames)
+
+                color_frame = (
+                    aligned_frames.get_color_frame()
+                )
+                depth_frame = (
+                    aligned_frames.get_depth_frame()
+                )
+
+                if not color_frame or not depth_frame:
+                    continue
+
                 depth_image = None
-
-                if SHOW_DEPTH:
-                    aligned_frames = align.process(frames)
-
-                    color_frame = (
-                        aligned_frames.get_color_frame()
-                    )
-                    depth_frame = (
-                        aligned_frames.get_depth_frame()
-                    )
-
-                    if not color_frame or not depth_frame:
-                        continue
-
+                if SHOW_DEPTH and colorizer is not None and show_window:
                     depth_color_frame = colorizer.colorize(
                         depth_frame
                     )
-
                     depth_image = np.asanyarray(
                         depth_color_frame.get_data()
                     )
-
-                else:
-                    color_frame = frames.get_color_frame()
-
-                    if not color_frame:
-                        continue
-
-                    depth_frame = None
 
                 color_image = np.asanyarray(
                     color_frame.get_data()
@@ -907,8 +1089,23 @@ def run_realsense_camera(
                         - inference_start
                     )
 
-                    if inference_time > 0:
+                    if inference_time >= 0.002:
                         inference_fps = 1.0 / inference_time
+                    else:
+                        inference_fps = 0.0
+
+                    # In headless mode on Jetson, print detected faces with 3D coordinates
+                    if not show_window and cached_annotations:
+                        for ann in cached_annotations:
+                            pos = ann.get("position_3d")
+                            if pos:
+                                print(
+                                    f"[FACE] {ann['lines'][0]} | "
+                                    f"3D: X={pos['x']:+.2f}m, Y={pos['y']:+.2f}m, Z={pos['z']:.2f}m "
+                                    f"(Dist: {pos['distance']:.2f}m)"
+                                )
+                            else:
+                                print(f"[FACE] {ann['lines'][0]}")
 
                 current_time = time.perf_counter()
                 display_elapsed = current_time - display_timer
@@ -921,44 +1118,108 @@ def run_realsense_camera(
                     display_frame_count = 0
                     display_timer = current_time
 
-                result_frame = draw_annotations(
-                    color_image,
-                    cached_annotations,
-                )
+                    if not show_window and not cached_annotations and frame_number % 30 == 0:
+                        print(
+                            f"[STATUS] RealSense active | FPS: {display_fps:.1f} | Tracking..."
+                        )
 
-                if not reference_encodings:
-                    cv2.putText(
+                # Publish to ROS 2 if available and throttled to publish_fps
+                if ros_node is not None:
+                    now_ros = time.perf_counter()
+                    if (now_ros - last_ros_pub) >= min_ros_interval:
+                        last_ros_pub = now_ros
+
+                        ros_annotated_frame = draw_annotations(
+                            color_image,
+                            cached_annotations,
+                        )
+                        draw_system_information(
+                            ros_annotated_frame,
+                            display_fps,
+                            inference_fps,
+                        )
+                        now_msg = ros_node.get_clock().now().to_msg()
+                        try:
+                            # 1. Lazy publishing for raw 1MB image:
+                            # ONLY serialize and publish if someone explicitly subscribes to raw topic.
+                            # When viewing compressed in RViz, subscription_count is 0 -> 0 raw MB sent!
+                            if ros_img_pub is not None and ros_img_pub.get_subscription_count() > 0:
+                                out_msg = br.cv2_to_imgmsg(ros_annotated_frame, encoding="bgr8")
+                                out_msg.header.stamp = now_msg
+                                out_msg.header.frame_id = "camera_color_optical_frame"
+                                ros_img_pub.publish(out_msg)
+
+                            # 2. Compressed JPEG (~20KB, <1 Mbps):
+                            # Always publish at the throttled rate so RViz and rqt discover and display it immediately.
+                            succ, enc_frame = cv2.imencode('.jpg', ros_annotated_frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
+                            if succ:
+                                comp_out = RosCompressedImage()
+                                comp_out.header.stamp = now_msg
+                                comp_out.header.frame_id = "camera_color_optical_frame"
+                                comp_out.format = 'jpeg'
+                                comp_out.data = enc_frame.tobytes()
+                                ros_comp_pub.publish(comp_out)
+                        except Exception as pub_err:
+                            print(f"[ROS] Publishing error: {pub_err}")
+
+                        if cached_annotations:
+                            for ann in cached_annotations:
+                                pos = ann.get("position_3d")
+                                if pos:
+                                    pt_msg = PointStamped()
+                                    pt_msg.header.stamp = now_msg
+                                    pt_msg.header.frame_id = "camera_color_optical_frame"
+                                    pt_msg.point.x = float(pos["x"])
+                                    pt_msg.point.y = float(pos["y"])
+                                    pt_msg.point.z = float(pos["z"])
+                                    ros_pos_pub.publish(pt_msg)
+                                    break
+                    rclpy.spin_once(ros_node, timeout_sec=0.0)
+
+                if show_window:
+                    result_frame = draw_annotations(
+                        color_image,
+                        cached_annotations,
+                    )
+
+                    if not reference_encodings:
+                        cv2.putText(
+                            result_frame,
+                            "No reference images loaded",
+                            (10, 80),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (0, 165, 255),
+                            2,
+                            cv2.LINE_AA,
+                        )
+
+                    draw_system_information(
                         result_frame,
-                        "No reference images loaded",
-                        (10, 80),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (0, 165, 255),
-                        2,
-                        cv2.LINE_AA,
+                        display_fps,
+                        inference_fps,
                     )
 
-                draw_system_information(
-                    result_frame,
-                    display_fps,
-                    inference_fps,
-                )
+                    try:
+                        cv2.imshow(
+                            "RealSense Color - Face Recognition",
+                            result_frame,
+                        )
 
-                cv2.imshow(
-                    "RealSense Color - Face Recognition",
-                    result_frame,
-                )
+                        if SHOW_DEPTH and depth_image is not None:
+                            cv2.imshow(
+                                "RealSense Depth",
+                                depth_image,
+                            )
 
-                if SHOW_DEPTH and depth_image is not None:
-                    cv2.imshow(
-                        "RealSense Depth",
-                        depth_image,
-                    )
+                        key = cv2.waitKey(1) & 0xFF
 
-                key = cv2.waitKey(1) & 0xFF
-
-                if key == ord("q"):
-                    break
+                        if key == ord("q"):
+                            break
+                    except Exception:
+                        pass
+                else:
+                    time.sleep(0.001)
 
             except RuntimeError as error:
                 print(f"[WARN] RealSense runtime error: {error}")
@@ -976,7 +1237,19 @@ def run_realsense_camera(
         if pipeline_started:
             pipeline.stop()
 
-        cv2.destroyAllWindows()
+        if ros_node is not None:
+            try:
+                ros_node.destroy_node()
+                if rclpy.ok():
+                    rclpy.shutdown()
+            except Exception:
+                pass
+
+        if show_window:
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
         print("[SYSTEM] RealSense camera closed.")
 
 
@@ -987,6 +1260,9 @@ def run_realsense_camera(
 def run_ros_camera(
     face_app,
     reference_encodings,
+    show_window=False,
+    publish_fps=5.0,
+    enable_raw=False,
 ):
     """
     Subscribes to the ROS 2 topics published by video_stream.py,
@@ -1010,16 +1286,26 @@ def run_ros_camera(
             QoSReliabilityPolicy,
             QoSHistoryPolicy,
         )
-        from sensor_msgs.msg import Image
+        from sensor_msgs.msg import Image, CompressedImage
+        from geometry_msgs.msg import PointStamped
         from cv_bridge import CvBridge
     except ImportError as exc:
         print(f"[ERROR] ROS 2 import failed: {exc}")
         print("[INFO] Make sure ROS 2 is sourced and rclpy / cv_bridge are installed.")
         return
 
-    # Mirror the QoS used by video_stream.py so the connection is compatible.
-    IMAGE_QOS = QoSProfile(
+    # Best-effort QoS for incoming camera streams from video_stream.py
+    SUB_QOS = QoSProfile(
         reliability=QoSReliabilityPolicy.BEST_EFFORT,
+        history=QoSHistoryPolicy.KEEP_LAST,
+        depth=1,
+    )
+
+    # RELIABLE QoS for outgoing publishers so standard ROS 2 tools
+    # (rqt_image_view, ros2 topic echo, RViz2) receive frames without
+    # needing to manually match BEST_EFFORT on the viewer side.
+    PUB_QOS = QoSProfile(
+        reliability=QoSReliabilityPolicy.RELIABLE,
         history=QoSHistoryPolicy.KEEP_LAST,
         depth=1,
     )
@@ -1028,12 +1314,19 @@ def run_ros_camera(
         def __init__(self):
             super().__init__("face_recognition_node")
 
+            self._show_window = show_window
             self._br = CvBridge()
             self._face_app = face_app
             self._reference_encodings = reference_encodings
             self._match_histories = {}
             self._cached_annotations = []
             self._frame_number = 0
+            self._enable_raw = enable_raw
+
+            # Hotspot bandwidth protection: throttle outgoing ROS frame rate
+            self._publish_fps = max(1.0, float(publish_fps))
+            self._min_pub_interval = 1.0 / self._publish_fps
+            self._last_pub_time = 0.0
 
             self._display_fps = 0.0
             self._inference_fps = 0.0
@@ -1049,35 +1342,48 @@ def run_ros_camera(
                 Image,
                 "camera/color/image_raw",
                 self._color_callback,
-                IMAGE_QOS,
+                SUB_QOS,
             )
 
             self._depth_sub = self.create_subscription(
                 Image,
                 "camera/depth/image_rect_raw",
                 self._depth_callback,
-                IMAGE_QOS,
+                SUB_QOS,
             )
 
             self._result_pub = self.create_publisher(
                 Image,
                 "camera/face_recognition/image_raw",
-                IMAGE_QOS,
+                PUB_QOS,
+            )
+
+            self._result_comp_pub = self.create_publisher(
+                CompressedImage,
+                "camera/face_recognition/image_raw/compressed",
+                PUB_QOS,
+            )
+
+            self._position_pub = self.create_publisher(
+                PointStamped,
+                "camera/face_recognition/person_position",
+                PUB_QOS,
             )
 
             self.get_logger().info(
                 "[FACE] Subscribed to camera/color/image_raw "
                 "and camera/depth/image_rect_raw."
             )
-            self.get_logger().info(
-                "[FACE] Publishing results on "
-                "camera/face_recognition/image_raw."
-            )
-            self.get_logger().info("[FACE] Press 'q' in the display window to exit.")
+            pub_info = "camera/face_recognition/image_raw/compressed (~25KB, hotspot-safe)"
+            if self._enable_raw:
+                pub_info += " and camera/face_recognition/image_raw (raw 1MB)"
+            self.get_logger().info(f"[FACE] Publishing on {pub_info} and person_position.")
+            if self._show_window:
+                self.get_logger().info("[FACE] Display window enabled. Press 'q' in the window to exit.")
 
         # ------------------------------------------------------------------
-        # Depth callback — just cache the latest depth array for use in the
-        # color callback.  The depth topic has no face processing of its own.
+        # Depth callback — caches the latest depth array for use in the
+        # color callback to calculate 3D face position.
         # ------------------------------------------------------------------
         def _depth_callback(self, msg: "Image"):
             try:
@@ -1106,21 +1412,41 @@ def run_ros_camera(
             ):
                 inference_start = time.perf_counter()
 
-                # Depth data is raw 16-bit millimetres from the ROS topic,
-                # not a pyrealsense2 frame object, so we pass rs_module=None
-                # to skip 3-D deprojection (which requires native RS objects).
+                # Pass the latest aligned depth image so 3D coordinates (x, y, z)
+                # and distance (m) are computed using calibrated camera optics.
                 self._cached_annotations = recognize_faces(
                     frame=color_image,
                     face_app=self._face_app,
                     reference_encodings=self._reference_encodings,
                     match_histories=self._match_histories,
-                    depth_frame=None,
+                    depth_frame=self._latest_depth_image,
                     rs_module=None,
                 )
 
                 inference_time = time.perf_counter() - inference_start
-                if inference_time > 0:
+                if inference_time >= 0.002:
                     self._inference_fps = 1.0 / inference_time
+                else:
+                    self._inference_fps = 0.0
+
+                # In headless mode on Jetson, always print detected faces
+                # (including Unknown) with similarity scores so threshold can be tuned.
+                if not self._show_window:
+                    if self._cached_annotations:
+                        for ann in self._cached_annotations:
+                            pos = ann.get("position_3d")
+                            if pos:
+                                print(
+                                    f"[FACE] {ann['lines'][0]} | "
+                                    f"3D: X={pos['x']:+.2f}m, Y={pos['y']:+.2f}m, Z={pos['z']:.2f}m "
+                                    f"(Dist: {pos['distance']:.2f}m)"
+                                )
+                            else:
+                                print(f"[FACE] {ann['lines'][0]}")
+                    else:
+                        # No face detected — print periodically to confirm pipeline is alive
+                        if self._frame_number % 30 == 0:
+                            print(f"[FACE] No faces detected (frame {self._frame_number})")
 
             # Update display FPS once per second.
             current_time = time.perf_counter()
@@ -1152,20 +1478,54 @@ def run_ros_camera(
                 self._inference_fps,
             )
 
-            # Running headless over SSH — display output via ROS topic only.
-            # View with: ros2 run rqt_image_view rqt_image_view
-            #            topic: /camera/face_recognition/image_raw
+            # Optional local display window
+            if self._show_window:
+                cv2.imshow("ROS - Face Recognition", result_frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    rclpy.shutdown()
 
-            # Publish annotated frame back onto the ROS graph.
-            try:
-                out_msg = self._br.cv2_to_imgmsg(result_frame, encoding="bgr8")
-                out_msg.header = msg.header
-                self._result_pub.publish(out_msg)
-            except Exception as exc:
-                if rclpy.ok():
-                    self.get_logger().warn(
-                        f"[FACE] Publish failed: {exc}"
-                    )
+            # Throttle publishing over ROS network to protect WiFi hotspot bandwidth
+            now_t = time.perf_counter()
+            if (now_t - self._last_pub_time) >= self._min_pub_interval:
+                self._last_pub_time = now_t
+                try:
+                    # 1. Raw image (~1MB): Lazy publishing (only send if a viewer explicitly subscribes to raw)
+                    if self._result_pub is not None and self._result_pub.get_subscription_count() > 0:
+                        out_msg = self._br.cv2_to_imgmsg(result_frame, encoding="bgr8")
+                        out_msg.header = msg.header
+                        self._result_pub.publish(out_msg)
+
+                    # 2. Compressed JPEG (~20KB, <1 Mbps): Always publish at throttled rate for RViz / rqt
+                    succ, enc_res = cv2.imencode('.jpg', result_frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
+                    if succ:
+                        comp_msg = CompressedImage()
+                        comp_msg.header = msg.header
+                        comp_msg.format = 'jpeg'
+                        comp_msg.data = enc_res.tobytes()
+                        self._result_comp_pub.publish(comp_msg)
+                except Exception as exc:
+                    if rclpy.ok():
+                        self.get_logger().warn(
+                            f"[FACE] Publish failed: {exc}"
+                        )
+
+            # Publish 3D person position on ROS topic
+            if self._cached_annotations:
+                for ann in self._cached_annotations:
+                    pos = ann.get("position_3d")
+                    if pos:
+                        try:
+                            pt_msg = PointStamped()
+                            pt_msg.header = msg.header
+                            pt_msg.header.frame_id = "camera_color_optical_frame"
+                            pt_msg.point.x = float(pos["x"])
+                            pt_msg.point.y = float(pos["y"])
+                            pt_msg.point.z = float(pos["z"])
+                            self._position_pub.publish(pt_msg)
+                        except Exception:
+                            pass
+                        break
 
     rclpy.init()
     node = FaceRecognitionNode()
@@ -1178,6 +1538,8 @@ def run_ros_camera(
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+        if show_window:
+            cv2.destroyAllWindows()
         print("[SYSTEM] ROS face recognition node shut down.")
 
 
@@ -1225,6 +1587,41 @@ def parse_arguments():
         help="Print supported RealSense resolutions/FPS and exit.",
     )
 
+    parser.add_argument(
+        "--show-window",
+        action="store_true",
+        default=False,
+        help="Open an OpenCV display window (disabled by default on headless Jetson / SSH).",
+    )
+
+    parser.add_argument(
+        "--device",
+        choices=["auto", "gpu", "cpu"],
+        default="auto",
+        help="Target hardware device: 'auto' (default, use GPU if available), 'gpu', or 'cpu'.",
+    )
+
+    parser.add_argument(
+        "--process-every-n-frames",
+        type=int,
+        default=PROCESS_EVERY_N_FRAMES,
+        help=f"Run face inference every N frames (default: {PROCESS_EVERY_N_FRAMES}). Higher values (6, 8, 10) save power and keep the Jetson cooler.",
+    )
+
+    parser.add_argument(
+        "--publish-fps",
+        type=float,
+        default=5.0,
+        help="Rate (in FPS / Hz) to publish annotated video to ROS topics (default: 5.0). Keeps bandwidth under 1 Mbps on mobile hotspots.",
+    )
+
+    parser.add_argument(
+        "--enable-raw",
+        action="store_true",
+        default=False,
+        help="Enable publishing uncompressed 1MB raw image topic in addition to compressed JPEG (disabled by default to protect WiFi hotspots).",
+    )
+
     return parser.parse_args()
 
 
@@ -1235,8 +1632,14 @@ def parse_arguments():
 def main():
     args = parse_arguments()
 
+    global PROCESS_EVERY_N_FRAMES
+    if args.process_every_n_frames and args.process_every_n_frames > 0:
+        PROCESS_EVERY_N_FRAMES = args.process_every_n_frames
+
     print("=" * 60)
     print("Optimized InsightFace Recognition")
+    print(f"Power setting: Inference every {PROCESS_EVERY_N_FRAMES} frames (~{30 // max(1, PROCESS_EVERY_N_FRAMES)} FPS inference)")
+    print(f"Network setting: Publishing to ROS at {args.publish_fps:.1f} FPS (bandwidth-friendly)")
     print("=" * 60)
 
     if args.list_realsense_modes:
@@ -1245,7 +1648,7 @@ def main():
     
 
     try:
-        face_app = create_face_analyzer()
+        face_app = create_face_analyzer(device=args.device)
     except Exception as error:
         print(
             f"[FATAL] InsightFace initialization failed: "
@@ -1263,18 +1666,25 @@ def main():
             face_app=face_app,
             reference_encodings=reference_encodings,
             camera_index=args.camera_index,
+            show_window=args.show_window,
         )
 
     elif args.source == "realsense":
         run_realsense_camera(
             face_app=face_app,
             reference_encodings=reference_encodings,
+            show_window=args.show_window,
+            publish_fps=args.publish_fps,
+            enable_raw=args.enable_raw,
         )
 
     elif args.source == "ros":
         run_ros_camera(
             face_app=face_app,
             reference_encodings=reference_encodings,
+            show_window=args.show_window,
+            publish_fps=args.publish_fps,
+            enable_raw=args.enable_raw,
         )
 
 

@@ -1,3 +1,5 @@
+import time
+import cv2
 import threading
 
 import rclpy
@@ -6,7 +8,7 @@ import pyrealsense2 as rs
 
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, CompressedImage
 from cv_bridge import CvBridge
 
 # Depth=1, best-effort: for a real-time feed into a model, you always
@@ -15,6 +17,12 @@ from cv_bridge import CvBridge
 # (e.g. your segmentation model) is momentarily slower than the camera.
 IMAGE_QOS = QoSProfile(
     reliability=QoSReliabilityPolicy.BEST_EFFORT,
+    history=QoSHistoryPolicy.KEEP_LAST,
+    depth=1,
+)
+
+STREAM_QOS = QoSProfile(
+    reliability=QoSReliabilityPolicy.RELIABLE,
     history=QoSHistoryPolicy.KEEP_LAST,
     depth=1,
 )
@@ -28,25 +36,35 @@ class VideoStream(Node):
         self.frame_height = 480
         self.frame_fps = 30
 
-        # Set to True only if you actually need a colorized depth topic
-        # for viewing purposes. It costs real CPU time per frame.
-        self.publish_colorized_depth = True
+        # ROS publication rate throttle: camera hardware runs at 30 FPS for smooth
+        # sensor/exposure stability, but ROS topics only publish at pub_fps (default 6.0 FPS)
+        # to prevent overloading WiFi hotspots and ROS DDS network bandwidth.
+        self.declare_parameter('pub_fps', 6.0)
+        self.pub_fps = float(self.get_parameter('pub_fps').value)
+
+        # Set to False by default: publishing raw colorized depth consumes ~28 MB/s (220 Mbps)
+        # of network bandwidth, which instantly crashes WiFi hotspots.
+        self.declare_parameter('publish_colorized_depth', False)
+        self.publish_colorized_depth = bool(self.get_parameter('publish_colorized_depth').value)
 
         self.br = CvBridge()
         self.init_camera()
 
-        # Sensor-data QoS (best-effort, small depth) is the correct
-        # profile for camera streams. Reliable QoS (the default) causes
-        # retransmission/backpressure that shows up as visible lag in
-        # image viewers, especially over Wi-Fi or under CPU load.
+        # Raw topics for local processing nodes
         self.color_pub = self.create_publisher(
             Image, 'camera/color/image_raw', IMAGE_QOS)
         self.depth_pub = self.create_publisher(
             Image, 'camera/depth/image_rect_raw', IMAGE_QOS)
 
+        # Compressed topics for web / rosbridge clients
+        self.color_compressed_pub = self.create_publisher(
+            CompressedImage, 'camera/color/image_raw/compressed', STREAM_QOS)
+
         if self.publish_colorized_depth:
             self.depth_color_pub = self.create_publisher(
                 Image, 'camera/depth/image_colorized', IMAGE_QOS)
+            self.depth_color_compressed_pub = self.create_publisher(
+                CompressedImage, 'camera/depth/image_colorized/compressed', STREAM_QOS)
 
         # Frame capture runs in its own background thread using the
         # BLOCKING wait_for_frames() call, completely decoupled from
@@ -97,6 +115,9 @@ class VideoStream(Node):
         # wait_for_frames() blocks until the camera actually has a new
         # frame ready, so this loop paces itself at the camera's true
         # frame rate with no separate timer to fall out of sync with.
+        last_pub_time = 0.0
+        min_pub_interval = 1.0 / max(1.0, self.pub_fps)
+
         while self._running and rclpy.ok():
             try:
                 frames = self.pipeline.wait_for_frames(timeout_ms=1000)
@@ -106,6 +127,13 @@ class VideoStream(Node):
                 self.get_logger().warn(
                     '[CAMERA]: Timed out waiting for frames, retrying...')
                 continue
+
+            # Bandwidth throttle: drop frames between pub intervals so the camera runs
+            # smoothly at 30 FPS locally, but publishes over ROS at the requested pub_fps.
+            now_t = time.perf_counter()
+            if (now_t - last_pub_time) < min_pub_interval:
+                continue
+            last_pub_time = now_t
 
             aligned_frames = self.align.process(frames)
             color_frame = aligned_frames.get_color_frame()
@@ -117,38 +145,55 @@ class VideoStream(Node):
 
             stamp = self.get_clock().now().to_msg()
 
-            # --- Color image ---
-            color_image = np.asanyarray(color_frame.get_data())
-            color_msg = self.br.cv2_to_imgmsg(color_image, encoding='bgr8')
-            color_msg.header.stamp = stamp
-            color_msg.header.frame_id = 'camera_color_optical_frame'
-
-            # --- Depth image (raw 16-bit, in millimeters) ---
-            # Publishing raw depth is far cheaper than colorizing every
-            # frame, and is what most downstream nodes (point cloud,
-            # obstacle detection, etc.) actually want.
-            depth_image = np.asanyarray(depth_frame.get_data())
-            depth_msg = self.br.cv2_to_imgmsg(depth_image, encoding='16UC1')
-            depth_msg.header.stamp = stamp
-            depth_msg.header.frame_id = 'camera_depth_optical_frame'
-
-            # Publishing can race with Ctrl+C: rclpy's SIGINT handling
-            # can invalidate the context mid-loop, between the rclpy.ok()
-            # check above and the actual publish call below. That's a
-            # normal, harmless shutdown race — swallow it quietly rather
-            # than let it print a scary (but benign) traceback.
+            # Lazy publishing: Only convert and publish topics if there are active subscribers!
+            # This completely stops gigabytes of unneeded raw camera data from flooding the WiFi hotspot.
             try:
-                self.color_pub.publish(color_msg)
-                self.depth_pub.publish(depth_msg)
+                if self.color_pub.get_subscription_count() > 0:
+                    color_msg = self.br.cv2_to_imgmsg(color_image, encoding='bgr8')
+                    color_msg.header.stamp = stamp
+                    color_msg.header.frame_id = 'camera_color_optical_frame'
+                    self.color_pub.publish(color_msg)
 
-                # --- Optional colorized depth, only if explicitly enabled ---
-                if self.publish_colorized_depth:
+                if self.depth_pub.get_subscription_count() > 0:
+                    depth_msg = self.br.cv2_to_imgmsg(depth_image, encoding='16UC1')
+                    depth_msg.header.stamp = stamp
+                    depth_msg.header.frame_id = 'camera_depth_optical_frame'
+                    self.depth_pub.publish(depth_msg)
+
+                # --- Publish compressed color image only if someone is watching ---
+                if self.color_compressed_pub.get_subscription_count() > 0:
+                    succ, enc_color = cv2.imencode('.jpg', color_image, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                    if succ:
+                        comp_color_msg = CompressedImage()
+                        comp_color_msg.header.stamp = stamp
+                        comp_color_msg.header.frame_id = 'camera_color_optical_frame'
+                        comp_color_msg.format = 'jpeg'
+                        comp_color_msg.data = enc_color.tobytes()
+                        self.color_compressed_pub.publish(comp_color_msg)
+
+                # --- Optional colorized depth, only if enabled and subscribed ---
+                if self.publish_colorized_depth and (
+                    self.depth_color_pub.get_subscription_count() > 0 or
+                    self.depth_color_compressed_pub.get_subscription_count() > 0
+                ):
                     depth_color_frame = self.colorizer.colorize(depth_frame)
                     depth_color_image = np.asanyarray(depth_color_frame.get_data())
-                    depth_color_msg = self.br.cv2_to_imgmsg(depth_color_image, encoding='bgr8')
-                    depth_color_msg.header.stamp = stamp
-                    depth_color_msg.header.frame_id = 'camera_depth_optical_frame'
-                    self.depth_color_pub.publish(depth_color_msg)
+
+                    if self.depth_color_pub.get_subscription_count() > 0:
+                        depth_color_msg = self.br.cv2_to_imgmsg(depth_color_image, encoding='bgr8')
+                        depth_color_msg.header.stamp = stamp
+                        depth_color_msg.header.frame_id = 'camera_depth_optical_frame'
+                        self.depth_color_pub.publish(depth_color_msg)
+
+                    if self.depth_color_compressed_pub.get_subscription_count() > 0:
+                        succ_d, enc_depth = cv2.imencode('.jpg', depth_color_image, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                        if succ_d:
+                            comp_depth_msg = CompressedImage()
+                            comp_depth_msg.header.stamp = stamp
+                            comp_depth_msg.header.frame_id = 'camera_depth_optical_frame'
+                            comp_depth_msg.format = 'jpeg'
+                            comp_depth_msg.data = enc_depth.tobytes()
+                            self.depth_color_compressed_pub.publish(comp_depth_msg)
             except rclpy.executors.ExternalShutdownException:
                 break
             except Exception:
