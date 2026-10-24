@@ -585,6 +585,9 @@ def recognize_faces(
                 "lines": lines,
                 "color": color,
                 "position_3d": face_3d_position,
+                "name": name_str,
+                "similarity": float(best_similarity),
+                "is_match": bool(stable_match),
             }
         )
 
@@ -897,6 +900,182 @@ def run_laptop_camera(
 
 
 # ================================================================
+# Map Transformation & 3D RViz Marker Tracking
+# ================================================================
+
+class PersonMapTracker:
+    """
+    Transforms detected 3D face coordinates from camera_color_optical_frame
+    into the map (or odom / base_link) frame, broadcasts dynamic TF transforms,
+    and publishes 3D visualization markers for RViz.
+    """
+    def __init__(self, node, target_frame="map", stop_on_match=False):
+        self.node = node
+        self.target_frame = target_frame
+        self.stop_on_match = stop_on_match
+        self.match_count = 0
+        self.last_stop_cmd_t = 0.0
+
+        import tf2_ros
+        import tf2_geometry_msgs
+        from geometry_msgs.msg import PointStamped, TransformStamped, Twist
+        from std_msgs.msg import Bool
+        from visualization_msgs.msg import Marker, MarkerArray
+
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self.node)
+        self.tf_broadcaster = tf2_ros.TransformBroadcaster(self.node)
+
+        self.marker_pub = self.node.create_publisher(
+            MarkerArray, "camera/face_recognition/person_markers", 10
+        )
+        self.map_pose_pub = self.node.create_publisher(
+            PointStamped, "camera/face_recognition/person_map_pose", 10
+        )
+        self.cmd_vel_pub = self.node.create_publisher(Twist, "/cmd_vel", 10)
+        self.explore_resume_pub = self.node.create_publisher(Bool, "explore/resume", 10)
+
+    def process_annotations(self, annotations, stamp, camera_frame="camera_color_optical_frame"):
+        import rclpy.duration
+        import rclpy.time
+        from geometry_msgs.msg import PointStamped, TransformStamped, Twist
+        from std_msgs.msg import Bool
+        from visualization_msgs.msg import Marker, MarkerArray
+
+        if not annotations:
+            return
+
+        marker_array = MarkerArray()
+        timeout = rclpy.duration.Duration(seconds=0.08)
+
+        for idx, ann in enumerate(annotations):
+            pos_3d = ann.get("position_3d")
+            if not pos_3d:
+                continue
+
+            pt_cam = PointStamped()
+            # Time 0 (latest transform) prevents extrapolation-into-the-future TF lookup errors
+            pt_cam.header.stamp = rclpy.time.Time().to_msg()
+            pt_cam.header.frame_id = camera_frame
+            pt_cam.point.x = float(pos_3d["x"])
+            pt_cam.point.y = float(pos_3d["y"])
+            pt_cam.point.z = float(pos_3d["z"])
+
+            # Attempt transform: map -> odom -> base_link
+            pt_target = None
+            resolved_frame = None
+            candidate_frames = [self.target_frame]
+            for fallback in ("odom", "base_link"):
+                if fallback not in candidate_frames:
+                    candidate_frames.append(fallback)
+
+            for frame in candidate_frames:
+                try:
+                    if self.tf_buffer.can_transform(frame, camera_frame, rclpy.time.Time(), timeout=timeout):
+                        pt_target = self.tf_buffer.transform(pt_cam, frame, timeout=timeout)
+                        resolved_frame = frame
+                        break
+                except Exception:
+                    continue
+
+            name = ann.get("name", "Unknown")
+            is_match = ann.get("is_match", False)
+            similarity = ann.get("similarity", 0.0)
+
+            if pt_target is not None:
+                # 1. Publish PointStamped in map coordinates
+                pt_target.header.stamp = stamp
+                self.map_pose_pub.publish(pt_target)
+
+                # 2. Dynamic TF transform: parent_frame -> person_<name>
+                tf_name = f"person_{name.lower().replace(' ', '_')}"
+                t = TransformStamped()
+                t.header.stamp = stamp
+                t.header.frame_id = resolved_frame
+                t.child_frame_id = tf_name
+                t.transform.translation.x = float(pt_target.point.x)
+                t.transform.translation.y = float(pt_target.point.y)
+                t.transform.translation.z = float(pt_target.point.z)
+                t.transform.rotation.w = 1.0
+                self.tf_broadcaster.sendTransform(t)
+
+                if is_match:
+                    self.match_count += 1
+                    if self.match_count % 3 == 1:
+                        print(
+                            f"\n>>> [TARGET FOUND IN MAP] Person '{name}' ({similarity:.2f}) at "
+                            f"{resolved_frame}: X={pt_target.point.x:+.2f}m, "
+                            f"Y={pt_target.point.y:+.2f}m, Z={pt_target.point.z:+.2f}m! <<<\n"
+                        )
+                    if self.stop_on_match:
+                        # Halt robot exploration when target person is found
+                        now_t = time.perf_counter()
+                        if now_t - self.last_stop_cmd_t > 0.5:
+                            self.last_stop_cmd_t = now_t
+                            stop_twist = Twist()
+                            self.cmd_vel_pub.publish(stop_twist)
+                            pause_msg = Bool()
+                            pause_msg.data = False
+                            self.explore_resume_pub.publish(pause_msg)
+
+                # 3. Publish 3D Markers for RViz
+                cyl = Marker()
+                cyl.header.frame_id = resolved_frame
+                cyl.header.stamp = stamp
+                cyl.ns = "people_marker"
+                cyl.id = idx * 2
+                cyl.type = Marker.CYLINDER
+                cyl.action = Marker.ADD
+                cyl.pose.position.x = float(pt_target.point.x)
+                cyl.pose.position.y = float(pt_target.point.y)
+                cyl.pose.position.z = max(0.4, float(pt_target.point.z) / 2.0)
+                cyl.pose.orientation.w = 1.0
+                cyl.scale.x = 0.35
+                cyl.scale.y = 0.35
+                cyl.scale.z = 1.2
+                if is_match:
+                    cyl.color.r = 0.0
+                    cyl.color.g = 1.0
+                    cyl.color.b = 0.0
+                    cyl.color.a = 0.85
+                else:
+                    cyl.color.r = 0.2
+                    cyl.color.g = 0.7
+                    cyl.color.b = 1.0
+                    cyl.color.a = 0.5
+                cyl.lifetime = rclpy.duration.Duration(seconds=3.0).to_msg()
+                marker_array.markers.append(cyl)
+
+                txt = Marker()
+                txt.header.frame_id = resolved_frame
+                txt.header.stamp = stamp
+                txt.ns = "people_labels"
+                txt.id = idx * 2 + 1
+                txt.type = Marker.TEXT_VIEW_FACING
+                txt.action = Marker.ADD
+                txt.pose.position.x = float(pt_target.point.x)
+                txt.pose.position.y = float(pt_target.point.y)
+                txt.pose.position.z = float(pt_target.point.z) + 0.35
+                txt.pose.orientation.w = 1.0
+                txt.scale.z = 0.25
+                txt.text = f"{'[FOUND] ' if is_match else ''}{name} ({similarity:.2f})"
+                if is_match:
+                    txt.color.r = 0.1
+                    txt.color.g = 1.0
+                    txt.color.b = 0.1
+                else:
+                    txt.color.r = 1.0
+                    txt.color.g = 1.0
+                    txt.color.b = 1.0
+                txt.color.a = 1.0
+                txt.lifetime = rclpy.duration.Duration(seconds=3.0).to_msg()
+                marker_array.markers.append(txt)
+
+        if marker_array.markers:
+            self.marker_pub.publish(marker_array)
+
+
+# ================================================================
 # Intel RealSense D435i
 # ================================================================
 
@@ -906,6 +1085,8 @@ def run_realsense_camera(
     show_window=False,
     publish_fps=5.0,
     enable_raw=False,
+    target_frame="map",
+    stop_on_match=False,
 ):
     """
     Runs optimized face recognition using RealSense color frames.
@@ -986,6 +1167,7 @@ def run_realsense_camera(
     ros_img_pub = None
     ros_comp_pub = None
     ros_pos_pub = None
+    map_tracker = None
     br = None
 
     min_ros_interval = 1.0 / max(1.0, float(publish_fps))
@@ -1000,6 +1182,9 @@ def run_realsense_camera(
         if not rclpy.ok():
             rclpy.init()
         ros_node = rclpy.create_node("realsense_face_publisher")
+        map_tracker = PersonMapTracker(
+            ros_node, target_frame=target_frame, stop_on_match=stop_on_match
+        )
         br = CvBridge()
         ros_img_pub = ros_node.create_publisher(
             RosImage, "camera/face_recognition/image_raw", 1
@@ -1014,6 +1199,7 @@ def run_realsense_camera(
         print("      Publishing -> /camera/face_recognition/image_raw (lazy: 0 bytes unless subscribed)")
         print("      Publishing -> /camera/face_recognition/image_raw/compressed (~20KB, active)")
         print("      Publishing -> /camera/face_recognition/person_position")
+        print(f"      Tracking frame: '{target_frame}' (3D RViz markers & dynamic TF active)")
     except Exception as exc:
         print(f"[ROS] Optional ROS publishing disabled: {exc}")
 
@@ -1163,6 +1349,8 @@ def run_realsense_camera(
                             print(f"[ROS] Publishing error: {pub_err}")
 
                         if cached_annotations:
+                            if map_tracker is not None:
+                                map_tracker.process_annotations(cached_annotations, now_msg)
                             for ann in cached_annotations:
                                 pos = ann.get("position_3d")
                                 if pos:
@@ -1263,6 +1451,8 @@ def run_ros_camera(
     show_window=False,
     publish_fps=5.0,
     enable_raw=False,
+    target_frame="map",
+    stop_on_match=False,
 ):
     """
     Subscribes to the ROS 2 topics published by video_stream.py,
@@ -1322,6 +1512,11 @@ def run_ros_camera(
             self._cached_annotations = []
             self._frame_number = 0
             self._enable_raw = enable_raw
+            self._target_frame = target_frame
+            self._stop_on_match = stop_on_match
+            self._map_tracker = PersonMapTracker(
+                self, target_frame=target_frame, stop_on_match=stop_on_match
+            )
 
             # Hotspot bandwidth protection: throttle outgoing ROS frame rate
             self._publish_fps = max(1.0, float(publish_fps))
@@ -1510,8 +1705,10 @@ def run_ros_camera(
                             f"[FACE] Publish failed: {exc}"
                         )
 
-            # Publish 3D person position on ROS topic
+            # Publish 3D person position on ROS topic and map TF / markers
             if self._cached_annotations:
+                if self._map_tracker is not None:
+                    self._map_tracker.process_annotations(self._cached_annotations, msg.header.stamp)
                 for ann in self._cached_annotations:
                     pos = ann.get("position_3d")
                     if pos:
@@ -1622,6 +1819,34 @@ def parse_arguments():
         help="Enable publishing uncompressed 1MB raw image topic in addition to compressed JPEG (disabled by default to protect WiFi hotspots).",
     )
 
+    parser.add_argument(
+        "--target-frame",
+        type=str,
+        default="map",
+        help="Target coordinate frame for person localization (default: 'map', fallback: 'odom' or 'base_link').",
+    )
+
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=MATCH_THRESHOLD,
+        help=f"Cosine similarity threshold for face match (default: {MATCH_THRESHOLD}).",
+    )
+
+    parser.add_argument(
+        "--person-name",
+        type=str,
+        default=PERSON_NAME,
+        help=f"Name to assign to matching person (default: '{PERSON_NAME}').",
+    )
+
+    parser.add_argument(
+        "--stop-on-match",
+        action="store_true",
+        default=False,
+        help="Halt robot exploration (pause explore_node and publish zero /cmd_vel) when the target person is detected.",
+    )
+
     return parser.parse_args()
 
 
@@ -1632,12 +1857,18 @@ def parse_arguments():
 def main():
     args = parse_arguments()
 
-    global PROCESS_EVERY_N_FRAMES
+    global PROCESS_EVERY_N_FRAMES, MATCH_THRESHOLD, PERSON_NAME
     if args.process_every_n_frames and args.process_every_n_frames > 0:
         PROCESS_EVERY_N_FRAMES = args.process_every_n_frames
+    if args.threshold and args.threshold > 0:
+        MATCH_THRESHOLD = float(args.threshold)
+    if args.person_name:
+        PERSON_NAME = args.person_name
 
     print("=" * 60)
-    print("Optimized InsightFace Recognition")
+    print("Optimized InsightFace Recognition & Search")
+    print(f"Target Person: '{PERSON_NAME}' | Threshold: {MATCH_THRESHOLD:.2f}")
+    print(f"Target Frame: '{args.target_frame}' | Stop on match: {args.stop_on_match}")
     print(f"Power setting: Inference every {PROCESS_EVERY_N_FRAMES} frames (~{30 // max(1, PROCESS_EVERY_N_FRAMES)} FPS inference)")
     print(f"Network setting: Publishing to ROS at {args.publish_fps:.1f} FPS (bandwidth-friendly)")
     print("=" * 60)
@@ -1676,6 +1907,8 @@ def main():
             show_window=args.show_window,
             publish_fps=args.publish_fps,
             enable_raw=args.enable_raw,
+            target_frame=args.target_frame,
+            stop_on_match=args.stop_on_match,
         )
 
     elif args.source == "ros":
@@ -1685,6 +1918,8 @@ def main():
             show_window=args.show_window,
             publish_fps=args.publish_fps,
             enable_raw=args.enable_raw,
+            target_frame=args.target_frame,
+            stop_on_match=args.stop_on_match,
         )
 
 

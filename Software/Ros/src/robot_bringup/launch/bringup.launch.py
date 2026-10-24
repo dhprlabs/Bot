@@ -7,7 +7,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 
 
-def static_tf(parent, child, x, y, z, roll=0.0, pitch=0.0, yaw=0.0):
+def static_tf(parent, child, x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, yaw=0.0):
     return Node(
         package='tf2_ros', executable='static_transform_publisher',
         arguments=['--x', str(x), '--y', str(y), '--z', str(z),
@@ -63,4 +63,9 @@ def generate_launch_description():
         static_tf('base_link', 'camera_link',
                   x=0.089194, y=-0.000054, z=0.126412,
                   pitch=-0.540420),
+
+        # Camera optical frame (standard REP-103 optical convention: Z-fwd, X-right, Y-down)
+        static_tf('camera_link', 'camera_color_optical_frame',
+                  x=0.0, y=0.0, z=0.0,
+                  roll=-1.5707963, pitch=0.0, yaw=-1.5707963),
     ])
