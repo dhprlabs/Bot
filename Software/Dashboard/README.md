@@ -1,28 +1,27 @@
-# Autonomous Ground Vehicle (AGV) Dashboard & Perception Hub
+# Autonomous Ground Vehicle (AGV) Central Mission & Perception Hub
 
-An integrated, dual-tab hardware control and vision dashboard built with **React (Vite)** and **ROS 2**, featuring real-time SLAM mapping, AGV motion controls, and an **InsightFace ArcFace** facial recognition suite with **Intel RealSense D435i** 3D metric spatial position deprojection.
+An integrated, four-tab hardware mission control, SLAM mapping, and perception dashboard built with **React (Vite)** and **ROS 2 Humble**, designed for the Jetson Orin Nano, RPLidar C1, Mecanum base, and Intel RealSense D435i.
 
 ---
 
 ## Architecture Overview
 
 ```
-ui_component_project/
-├── face_recognition_service/            # Python Vision & Recognition Service
-│   ├── face_server.py                   # Multi-threaded REST API & MJPEG streaming server
-│   ├── requirements.txt                 # Python dependencies (InsightFace, OpenCV, etc.)
-│   ├── start_face_service.sh            # Auto-detects venv and launches service
-│   ├── reference_faces/                 # Stored reference photos and database.json
-│   └── README.md                        # Service documentation
+Software/Dashboard/
+├── dashboard_backend.py      # Unified Python HTTP REST & MJPEG Perception backend service
+├── start_backend.sh          # Environment auto-detect launcher (sources ROS 2 & activates .venv)
+├── dist/                     # Pre-built production single-page application
+├── package.json              # React 19, Vite 6, ROSLIB v2
 ├── src/
 │   ├── components/
-│   │   └── FaceRecognitionTab.jsx       # Dedicated Face Recognition React component
-│   ├── App.jsx                          # Main shell, tab switcher, & SLAM dashboard
-│   ├── App.css                          # Dark-mode dashboard styling
+│   │   ├── ExplorationTab.jsx     # Tab 1: Frontier SLAM, Map Saver/Loader, Occupancy Grid
+│   │   ├── PersonFinderTab.jsx    # Tab 2: InsightFace Enrollment & Autonomous Person Search
+│   │   ├── TeleopTab.jsx          # Tab 3: Holonomic Mecanum D-Pad, strafe & keyboard control
+│   │   └── MotionTestTab.jsx      # Tab 4: Automated motion test suite & encoder telemetry
+│   ├── App.jsx                    # Root component with tab switcher & rosbridge manager
+│   ├── App.css                    # Modern glassmorphism dark-mode stylesheet
 │   └── main.jsx
 ├── index.html
-├── package.json                         # Node.js dependencies (React 19, roslib v2, Vite)
-├── .gitignore                           # Excludes node_modules, venv, dist, and pycache
 └── README.md
 ```
 
@@ -30,141 +29,76 @@ ui_component_project/
 
 ## Features
 
-### Tab 1: Robot SLAM & Navigation Dashboard
-- **Live Occupancy Grid (`/map`)**: Real-time canvas rendering of 2D SLAM maps.
-- **Odometry & Telemetry (`/odom`)**: Metric coordinates ($X$, $Y$), heading orientation in degrees, and linear velocity ($m/s$).
-- **Dual Camera Feeds**:
-  - Live RGB Camera: `/camera/color/image_raw/compressed`
-  - Colorized Metric Depth: `/camera/depth/image_colorized/compressed`
-- **Frontier Exploration (`/explore/resume`)**: Start, resume, or pause autonomous exploration.
-- **Manual Velocity Control (`/cmd_vel`)**: Directional motion pad with safety zero-velocity stop.
+### Tab 1: Autonomous Frontier Exploration & SLAM
+- **One-Click Launch**: Launches `real_navigation_with_slam.launch.py` (SLAM Toolbox + Nav2) and `real_explore.launch.py` (Frontier exploration).
+- **Pause & Resume**: Remotely pause or resume exploration on `/explore/resume`.
+- **Live Occupancy Grid Map**: Real-time canvas rendering of `/map` with dimensions and resolution.
+- **Integrated Map Saver**: Enter map name (e.g. `hallway_map`) and click **💾 Save Map** (executes `map_saver_cli` to `~/jetbot/maps/`).
+- **Map Directory Browser**: Lists all saved `.yaml` maps in `~/jetbot/maps/` with file sizes and timestamps.
+- **Robot Telemetry**: Live metric coordinates ($X$, $Y$), Heading orientation (°), and linear speed ($m/s$).
 
-### Tab 2: Face Recognition & RealSense Perception Hub
-- **Multi-Person Face Enrollment**:
-  - Register any person by name.
-  - Choose between **"📷 Snapshot from Camera"** (captures directly from hardware stream) or **"📁 Browse Photo"** (uploads `.jpg`, `.png`, `.webp`).
-  - Automatically computes and normalizes 512-dimensional ArcFace (`buffalo_l`) embeddings and stores them in `reference_faces/database.json`.
-- **Live Hardware Video Stream**:
-  - High-performance MJPEG stream with colored bounding boxes (green for recognized, red for unknown).
-  - Displays person name, ArcFace cosine similarity score, and temporal voting status `[votes/total]`.
-- **Intel RealSense D435i 3D Spatial Deprojection**:
-  - Uses aligned depth frame intrinsics to compute metric real-world coordinates: `XYZ=(x, y, z)m`.
-- **Aligned Depth Colormap**:
-  - Optional side-by-side stream showing aligned metric depth colormap (`/api/depth_stream`).
-- **Independent Tab Refresh ("Refresh Tab")**:
-  - Dedicated refresh button tests backend connectivity and updates states without reloading the browser or disconnecting the SLAM tab.
-  - Video stream reload button (`🔄 Stream`) to re-establish the camera stream if hardware is replugged.
-- **Interactive Controls**:
-  - Cosine match threshold slider (`0.10` to `0.80`, default `0.30`).
-  - Frame skip selector (run inference every 1, 2, 4, or 8 frames).
-  - Camera source selector (`Intel RealSense D435i`, `Laptop/USB Webcam`, or `Simulated Test Stream`).
-- **Enrolled Faces Directory**:
-  - Gallery cards displaying registered thumbnails, names, 512-D vector indicators, and instant deletion.
-- **Real-Time Activity Log**:
-  - Live badges for detected faces plus a rolling chronological recognition log.
+### Tab 2: Person Finder & Reference Face Hub
+- **Reference Face Management**:
+  - Enrolls person by name directly into `~/jetbot/Bot/Software/Segmentation_Model/reference_faces/`.
+  - Supports file upload (`.jpg`, `.png`, `.webp`) or instant snapshot from the RealSense camera.
+  - Automatically computes 512-D ArcFace (`buffalo_l`) embeddings.
+  - Gallery cards displaying enrolled faces with deletion capabilities.
+- **Autonomous Person Search Mission Runner**:
+  - Dropdown selector to choose any static map from `~/jetbot/maps/` (e.g. `my_new_map.yaml`).
+  - Configurable search parameters: Grid spacing ($m$), Wall clearance ($m$), Initial spin angle (rad), and Corner-only spins.
+  - One-click launch runs `real_navigation.launch.py`, `person_finder_node.py` (in `.venv`), and `map_search_navigator.py`.
+- **Target Spotted Alert Banner**:
+  - Displays instant glowing green alert when target person is spotted with 3D coordinates.
+  - Verifies permanent static TF `target_<name>_final` is latched on the map.
+- **Live Video Streams**:
+  - Annotated MJPEG stream with colored bounding boxes (green for match, red for unknown), names, and 3D metric coordinates ($X, Y, Z$ in meters).
+  - Aligned metric depth colormap view.
+- **Live Process Console**: Real-time terminal output from navigation and perception nodes.
 
----
+### Tab 3: Mecanum Teleop & Override
+- **Holonomic Motion Pad**:
+  - Forward, Reverse
+  - Lateral Strafe Left, Lateral Strafe Right (true Mecanum sideways drive)
+  - Diagonals (NW, NE, SW, SE)
+  - Turn In-Place (Left CCW / Right CW)
+- **Large Central STOP Button**: Emergency zero-velocity publish.
+- **Velocity Sliders**: Adjust Linear Velocity ($0.05$ to $0.50$ m/s) and Angular Velocity ($0.10$ to $1.00$ rad/s).
+- **Keyboard Teleop**: Full WASD navigation (`W`/`S` = drive, `A`/`D` = strafe, `Q`/`E` = turn, `Space` = stop).
 
-## Getting Started
-
-### 1. Prerequisites
-- **Node.js**: v18+ or LTS
-- **Python**: 3.10+
-- **Hardware**: Intel RealSense D435i (USB 3.0 connection recommended) or standard USB/laptop webcam
-- **ROS 2**: Humble Hawksbill with `rosbridge_server` (for SLAM tab)
-
----
-
-### 2. Setup & Installation
-
-#### Frontend Setup
-```bash
-cd ui_component_project
-npm install
-```
-
-#### Backend Setup (Face Recognition Service)
-```bash
-cd face_recognition_service
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-> **Note**: If using Intel RealSense D435i, ensure `pyrealsense2` is installed:
-> ```bash
-> pip install pyrealsense2
-> ```
+### Tab 4: Motion Calibration & Testing
+- **Quick One-Click Test Presets**:
+  - Drive Forward (0.5m, 1.0m)
+  - Drive Backward (0.5m, 1.0m)
+  - Strafe Left / Right (0.5m)
+  - Rotate In-Place (180°, 360°)
+  - 1.0m Square Box Pattern
+- **Custom Parameters**: Select displacement or angle and run.
+- **Live Encoder Terminal**: Displays real-time odometry displacement, encoder ticks, and IMU yaw from `motion_test.py`.
 
 ---
 
-### 3. Running the System
+## Quick Start
 
-#### Step 1: Start the Face Recognition Backend
-From `ui_component_project/face_recognition_service/`:
+### Step 1: Start the Backend Service
+Run from the Jetson:
 ```bash
-./start_face_service.sh
+cd ~/jetbot/Bot/Software/Dashboard
+./start_backend.sh
 ```
-Or with custom flags:
-```bash
-python3 face_server.py --port 5001 --source realsense
+This starts the backend on `http://0.0.0.0:5001`. It automatically:
+- Sources ROS 2 Humble and the workspace overlay.
+- Uses `Segmentation_Model/.venv` (with InsightFace, ONNX Runtime, CUDA, and OpenCV).
+- Serves the compiled dashboard directly on `http://<jetson-ip>:5001`!
+
+### Step 2: Open the Dashboard
+Open your web browser (on the robot or any laptop on the same network):
+```
+http://<jetson-ip>:5001
 ```
 
-Available camera source flags:
-- `--source realsense`: Intel RealSense D435i (Color + Aligned 3D Depth)
-- `--source laptop`: Laptop or USB webcam
-- `--source test`: Simulated test stream (for testing without physical camera)
-
-#### Step 2: Start the Web Dashboard
-From `ui_component_project/`:
+*(Optional)* If developing or editing the React frontend:
 ```bash
+cd ~/jetbot/Bot/Software/Dashboard
 npm run dev
 ```
-Open the Vite URL printed in the terminal (default: `http://localhost:5173`) in your web browser.
-
-#### Step 3: Connect to ROS 2 (for SLAM tab)
-1. On the robot computer running ROS 2 Humble:
-   ```bash
-   ros2 launch rosbridge_server rosbridge_websocket_launch.xml
-   ```
-2. In the dashboard top bar, enter the robot's WebSocket URL (e.g., `ws://192.168.1.50:9090`) and click **Connect**.
-
----
-
-## Face Recognition REST API Reference
-
-The backend runs on port `5001` (by default) with CORS enabled:
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/status` | Returns backend state, active camera source, model status, FPS, enrolled faces, and current detections. |
-| `GET` | `/api/faces` | Returns list of all registered individuals with photo references. |
-| `POST` | `/api/register` | Accepts JSON `{ "name": "...", "image": "<base64>" }`, computes 512-D ArcFace embedding, and saves to database. |
-| `POST` | `/api/faces/delete` | Accepts JSON `{ "id": "..." }` and deletes the person and embeddings. |
-| `GET` | `/api/stream` | Multipart MJPEG stream of annotated camera frames with bounding boxes. |
-| `GET` | `/api/depth_stream` | Multipart MJPEG stream of RealSense colorized aligned depth map. |
-| `GET` | `/api/snapshot` | Returns a single JPEG frame from the camera (used for enrollment snapshot). |
-| `POST` | `/api/config` | Updates runtime configuration (`match_threshold`, `camera_source`, `process_every_n_frames`, `show_depth`). |
-| `GET` | `/reference_faces/<file>` | Serves saved face thumbnail images for the dashboard gallery. |
-
----
-
-## ROS 2 Topics Used
-
-| Topic | Message Type | Purpose |
-|---|---|---|
-| `/map` | `nav_msgs/OccupancyGrid` | Live 2D SLAM grid map |
-| `/odom` | `nav_msgs/Odometry` | Robot position, heading, and speed |
-| `/cmd_vel` | `geometry_msgs/Twist` | Velocity commands from manual motion pad |
-| `/explore/resume` | `std_msgs/Bool` | Resume (`true`) or pause (`false`) frontier exploration |
-| `/camera/color/image_raw/compressed` | `sensor_msgs/CompressedImage` | Compressed color camera feed |
-| `/camera/depth/image_colorized/compressed` | `sensor_msgs/CompressedImage` | Compressed colorized depth feed |
-
----
-
-## Safety Guidelines
-
-Manual velocity controls publish live `/cmd_vel` commands to the robot. Always:
-- Test first with drive wheels elevated off the ground.
-- Ensure the robot has an operational hardware emergency stop.
-- Maintain a safe testing perimeter.
+Open `http://<jetson-ip>:5173`.
