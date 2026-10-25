@@ -1,5 +1,21 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import * as ROSLIB from "roslib";
+import {
+  Map,
+  Target,
+  Gamepad2,
+  Gauge,
+  Wifi,
+  WifiOff,
+  Settings2,
+  Cpu,
+  Activity,
+  Layers,
+  Play,
+  Square,
+  RefreshCw,
+} from "lucide-react";
+
 import ExplorationTab from "./components/ExplorationTab.jsx";
 import PersonFinderTab from "./components/PersonFinderTab.jsx";
 import TeleopTab from "./components/TeleopTab.jsx";
@@ -20,16 +36,18 @@ export default function App() {
   // Connection states
   const [backendConnected, setBackendConnected] = useState(false);
   const [rosConnected, setRosConnected] = useState(false);
+  const [bringupRunning, setBringupRunning] = useState(false);
+  const [bringupLoading, setBringupLoading] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
 
-  // ROS 2 State
+  // ROS 2 Telemetry & Map
   const [odom, setOdom] = useState({ x: 0, y: 0, yaw: 0, linear: 0, angular: 0 });
   const [mapMeta, setMapMeta] = useState(null);
   const rosRef = useRef(null);
   const topicsRef = useRef([]);
   const mapCanvasRef = useRef(null);
 
-  // ── 1. Backend Health Check ──
+  // Backend Health Poll
   useEffect(() => {
     let timer = null;
     async function checkBackend() {
@@ -38,7 +56,7 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           setBackendConnected(true);
-          // If backend has odom, use it if ROSLIB is disconnected
+          setBringupRunning(Boolean(data.apps?.bringup));
           if (!rosRef.current?.isConnected && data.odom) {
             setOdom(data.odom);
           }
@@ -54,7 +72,23 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [backendUrl]);
 
-  // ── 2. ROS 2 WebSocket (rosbridge) Connection ──
+  const toggleBringup = async () => {
+    setBringupLoading(true);
+    try {
+      const endpoint = bringupRunning ? "/api/app/bringup/stop" : "/api/app/bringup/start";
+      await fetch(`${backendUrl}${endpoint}`, { method: "POST" });
+      if (!bringupRunning) {
+        // Attempt connecting to rosbridge after brief delay
+        setTimeout(() => connectRos(), 3000);
+      }
+    } catch (e) {
+      console.error("Bringup toggle error:", e);
+    } finally {
+      setTimeout(() => setBringupLoading(false), 1200);
+    }
+  };
+
+  // ROS 2 WebSocket (rosbridge)
   const disconnectRos = useCallback(() => {
     topicsRef.current.forEach((t) => {
       try { t.unsubscribe(); } catch (e) {}
@@ -84,7 +118,6 @@ export default function App() {
         return topic;
       };
 
-      // Map subscription
       subscribe("/map", "nav_msgs/OccupancyGrid", (msg) => {
         setMapMeta({
           width: msg.info.width,
@@ -95,7 +128,6 @@ export default function App() {
         drawMap(msg);
       });
 
-      // Odometry subscription
       subscribe("/odom", "nav_msgs/Odometry", (msg) => {
         const p = msg.pose.pose.position;
         const q = msg.pose.pose.orientation;
@@ -113,7 +145,6 @@ export default function App() {
     }
   }, [rosUrl, disconnectRos]);
 
-  // Draw occupancy grid canvas
   function drawMap(msg) {
     const canvas = mapCanvasRef.current;
     if (!canvas) return;
@@ -128,8 +159,7 @@ export default function App() {
 
     for (let i = 0; i < msg.data.length; i++) {
       const value = msg.data[i];
-      // -1: unknown (gray), 0: free (white), 100: lethal obstacle (dark)
-      let shade = 120;
+      let shade = 100;
       if (value === 0) shade = 255;
       else if (value > 0) shade = Math.max(0, Math.round(255 - value * 2.5));
 
@@ -140,7 +170,6 @@ export default function App() {
       pixels.data[j + 3] = 255;
     }
 
-    // Flip vertically because occupancy grid origin is bottom-left
     const rowBytes = width * 4;
     const temp = new Uint8ClampedArray(rowBytes);
     for (let y = 0; y < Math.floor(height / 2); y++) {
@@ -153,7 +182,6 @@ export default function App() {
     ctx.putImageData(pixels, 0, 0);
   }
 
-  // Publish velocity through rosbridge if available, else fallback to backend REST
   const publishCmdVel = useCallback((vx, vy, wz) => {
     if (rosRef.current && rosConnected) {
       const cmd = new ROSLIB.Topic({
@@ -174,111 +202,177 @@ export default function App() {
     }
   }, [backendUrl, rosConnected]);
 
-  // Connect ROS on mount
   useEffect(() => {
     connectRos();
     return () => disconnectRos();
   }, [connectRos, disconnectRos]);
 
   return (
-    <div className="app-shell">
-      {/* Top Header */}
-      <header className="header">
-        <div className="brand">
-          <div className="eyebrow">AUTONOMOUS MOBILE ROBOT · JETSON ORIN NANO</div>
-          <h1>AGV Mission Control &amp; Perception Dashboard</h1>
-          <p className="subheading">
-            Autonomous Frontier SLAM · InsightFace ArcFace Person Search · Holonomic Mecanum Teleop
-          </p>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col gap-6">
+      {/* Minimalist Top Header */}
+      <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-800/80">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+            <Cpu className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold tracking-widest text-cyan-400 uppercase">
+                Jetson Orin Nano
+              </span>
+              <span className="text-slate-600">/</span>
+              <span className="text-[10px] font-medium text-slate-400 tracking-wider uppercase">
+                ROS 2 Humble
+              </span>
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-white">
+              AGV Mission &amp; Perception Hub
+            </h1>
+          </div>
         </div>
 
-        <div className="header-status-group">
-          <div className={`status-pill ${backendConnected ? "online" : "offline"}`}>
-            <span className="dot" />
-            <span>API: {backendConnected ? "ONLINE (5001)" : "OFFLINE"}</span>
+        {/* Connectivity Status Indicators */}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <div className={`pill-badge ${backendConnected ? "pill-online" : "pill-offline"}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${backendConnected ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
+            <span>API {backendConnected ? "Online" : "Offline"}</span>
           </div>
-          <div className={`status-pill ${rosConnected ? "online" : "offline"}`}>
-            <span className="dot" />
-            <span>ROS 2: {rosConnected ? "CONNECTED" : "DISCONNECTED"}</span>
+
+          <div className={`pill-badge ${rosConnected ? "pill-online" : "pill-offline"}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${rosConnected ? "bg-emerald-400" : "bg-slate-500"}`} />
+            <span>ROS {rosConnected ? "Connected" : "Disconnected"}</span>
           </div>
+
+          {/* Hardware Bringup Launcher Button */}
+          <button
+            id="bringup-toggle-btn"
+            onClick={toggleBringup}
+            disabled={!backendConnected || bringupLoading}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold tracking-wide transition-all ${
+              bringupRunning
+                ? "bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 shadow-sm shadow-emerald-950"
+            } disabled:opacity-50 disabled:cursor-not-allowed`}
+            title={bringupRunning ? "Stop Hardware Bringup & ROS Bridge" : "Start Motors, IMU, LiDAR & ROS Bridge"}
+          >
+            {bringupLoading ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+            ) : bringupRunning ? (
+              <Square className="w-3 h-3 fill-rose-400 text-rose-400" />
+            ) : (
+              <Play className="w-3 h-3 fill-emerald-400 text-emerald-400" />
+            )}
+            <span>{bringupRunning ? "Stop Bringup" : "Start Bringup"}</span>
+          </button>
+
           <button
             id="toggle-config-btn"
-            className="btn-icon"
             onClick={() => setShowConfig(!showConfig)}
-            title="Configure connection URLs"
+            className="p-1.5 rounded-lg bg-slate-800/60 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/60 transition-colors"
+            title="Configure connection endpoints"
           >
-            ⚙️
+            <Settings2 className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* Collapsible Connection Settings Bar */}
+      {/* Collapsible Connection Settings */}
       {showConfig && (
-        <div className="connection-bar panel">
-          <div className="bar-item">
-            <label htmlFor="backend-url-input">Backend URL:</label>
+        <div className="card-minimal flex flex-wrap items-center gap-4 py-3 bg-dark-900/90 border-cyan-500/30 animate-fadeIn">
+          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+            <label htmlFor="backend-url-input" className="text-xs text-slate-400 font-medium whitespace-nowrap">
+              Backend Endpoint:
+            </label>
             <input
               id="backend-url-input"
               value={backendUrl}
               onChange={(e) => setBackendUrl(e.target.value)}
               placeholder="http://localhost:5001"
+              className="input-minimal font-mono text-xs py-1.5"
             />
           </div>
-          <div className="bar-item">
-            <label htmlFor="ros-url-input">ROS 2 WebSocket URL:</label>
+
+          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+            <label htmlFor="ros-url-input" className="text-xs text-slate-400 font-medium whitespace-nowrap">
+              ROS 2 Bridge:
+            </label>
             <input
               id="ros-url-input"
               value={rosUrl}
               onChange={(e) => setRosUrl(e.target.value)}
               placeholder="ws://localhost:9090"
+              className="input-minimal font-mono text-xs py-1.5"
             />
           </div>
-          <button className="btn btn-sm btn-primary" onClick={connectRos}>Reconnect ROS</button>
-          <button className="btn btn-sm btn-secondary" onClick={() => setShowConfig(false)}>Hide</button>
+
+          <div className="flex items-center gap-2">
+            <button onClick={connectRos} className="btn-secondary text-xs py-1.5 px-3">
+              Reconnect ROS
+            </button>
+            <button onClick={() => setShowConfig(false)} className="btn-ghost text-xs py-1.5 px-2">
+              Hide
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <nav className="tab-navigation">
+      {/* Minimalist Navigation Bar */}
+      <nav className="flex items-center gap-1.5 p-1 bg-dark-900/90 border border-slate-800/80 rounded-xl overflow-x-auto">
         <button
           id="tab-exploration"
-          className={`tab-btn ${activeTab === "exploration" ? "active" : ""}`}
           onClick={() => setActiveTab("exploration")}
+          className={`flex items-center gap-2.5 px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+            activeTab === "exploration"
+              ? "bg-slate-800 text-cyan-400 border border-slate-700/80 shadow-sm"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40"
+          }`}
         >
-          <span className="tab-icon">🗺️</span>
-          <span>1. Autonomous Exploration &amp; SLAM</span>
+          <Map className="w-4 h-4" />
+          <span>1. SLAM &amp; Exploration</span>
         </button>
 
         <button
           id="tab-person-finder"
-          className={`tab-btn ${activeTab === "person_finder" ? "active" : ""}`}
           onClick={() => setActiveTab("person_finder")}
+          className={`flex items-center gap-2.5 px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+            activeTab === "person_finder"
+              ? "bg-slate-800 text-cyan-400 border border-slate-700/80 shadow-sm"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40"
+          }`}
         >
-          <span className="tab-icon">🎯</span>
+          <Target className="w-4 h-4" />
           <span>2. Person Finder &amp; Faces</span>
         </button>
 
         <button
           id="tab-teleop"
-          className={`tab-btn ${activeTab === "teleop" ? "active" : ""}`}
           onClick={() => setActiveTab("teleop")}
+          className={`flex items-center gap-2.5 px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+            activeTab === "teleop"
+              ? "bg-slate-800 text-cyan-400 border border-slate-700/80 shadow-sm"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40"
+          }`}
         >
-          <span className="tab-icon">🎮</span>
-          <span>3. Mecanum Teleop Override</span>
+          <Gamepad2 className="w-4 h-4" />
+          <span>3. Mecanum Teleop</span>
         </button>
 
         <button
           id="tab-motion-test"
-          className={`tab-btn ${activeTab === "motion_test" ? "active" : ""}`}
           onClick={() => setActiveTab("motion_test")}
+          className={`flex items-center gap-2.5 px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+            activeTab === "motion_test"
+              ? "bg-slate-800 text-cyan-400 border border-slate-700/80 shadow-sm"
+              : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40"
+          }`}
         >
-          <span className="tab-icon">🧪</span>
-          <span>4. Motion Calibration Test</span>
+          <Gauge className="w-4 h-4" />
+          <span>4. Motion Calibration</span>
         </button>
       </nav>
 
-      {/* Main Tab Views */}
-      <main className="tab-content-area">
+      {/* Active Tab View */}
+      <main className="w-full">
         {activeTab === "exploration" && (
           <ExplorationTab
             backendUrl={backendUrl}
@@ -306,8 +400,8 @@ export default function App() {
         )}
       </main>
 
-      <footer className="footer">
-        Autonomous Ground Vehicle Dashboard · ROS 2 Humble · Jetson Orin Nano · Intel RealSense D435i
+      <footer className="pt-6 pb-2 border-t border-slate-900 text-center text-xs text-slate-500">
+        AGV Dashboard · Jetson Orin Nano · ROS 2 Humble · Intel RealSense D435i · RPLidar C1
       </footer>
     </div>
   );

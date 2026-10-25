@@ -1,7 +1,24 @@
 import React, { useState, useEffect, useRef } from "react";
+import {
+  Target,
+  Play,
+  Square,
+  UserPlus,
+  Camera,
+  Upload,
+  Trash2,
+  RefreshCw,
+  RotateCcw,
+  Video,
+  Layers,
+  SlidersHorizontal,
+  CheckCircle2,
+  AlertCircle,
+  Terminal,
+  X,
+} from "lucide-react";
 
 export default function PersonFinderTab({ backendUrl }) {
-  // App mission state
   const [running, setRunning] = useState(false);
   const [targetSpotted, setTargetSpotted] = useState(false);
   const [targetInfo, setTargetInfo] = useState(null);
@@ -27,7 +44,6 @@ export default function PersonFinderTab({ backendUrl }) {
   const [streamTs, setStreamTs] = useState(Date.now());
   const fileInputRef = useRef(null);
 
-  // Poll status & faces
   useEffect(() => {
     fetchFaces();
     fetchMaps();
@@ -111,6 +127,21 @@ export default function PersonFinderTab({ backendUrl }) {
     }
   }
 
+  async function handleResetSearch() {
+    setActionLoading(true);
+    try {
+      const res = await fetch(`${backendUrl}/api/app/person_finder/reset`, { method: "POST" });
+      if (res.ok) {
+        setTargetSpotted(false);
+        setTargetInfo(null);
+      }
+    } catch (err) {
+      console.error("Failed to reset search:", err);
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
   function handleFileChange(e) {
     const file = e.target.files[0];
     if (file) {
@@ -154,7 +185,7 @@ export default function PersonFinderTab({ backendUrl }) {
       if (res.ok && data.success) {
         setEnrollFeedback({
           type: "success",
-          text: `Successfully enrolled "${personName}" into Segmentation_Model/reference_faces/!`,
+          text: `Successfully enrolled "${personName}" into reference_faces/!`,
         });
         setPersonName("");
         setPreviewImage(null);
@@ -188,43 +219,78 @@ export default function PersonFinderTab({ backendUrl }) {
   }
 
   return (
-    <div className="tab-pane">
+    <div className="flex flex-col gap-6">
       {/* Target Discovery Alert Banner */}
       {targetSpotted && (
-        <section className="target-spotted-banner">
-          <div className="banner-icon">🎯</div>
-          <div className="banner-text">
-            <h3>TARGET PERSON DETECTED ON MAP!</h3>
-            <p>{targetInfo || "Permanent static transform latched: map -> target_<name>_final"}</p>
+        <section className="p-4 rounded-xl border border-emerald-500/50 bg-emerald-500/10 flex items-center justify-between gap-4 animate-pulse shadow-lg shadow-emerald-500/10">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-emerald-400 tracking-wide uppercase">
+                Target Person Located on Map!
+              </h3>
+              <p className="text-xs text-slate-300 font-mono mt-0.5">
+                {targetInfo || "Latched static transform: map -> target_<name>_final · 3D Marker Pinned"}
+              </p>
+            </div>
           </div>
-          <button className="btn btn-secondary" onClick={() => setTargetSpotted(false)}>Dismiss Banner</button>
+          <div className="flex items-center gap-2">
+            <button
+              id="banner-reset-search-btn"
+              onClick={handleResetSearch}
+              disabled={actionLoading}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-xs font-semibold border border-emerald-500/40 transition-colors shadow-sm"
+              title="Reset target status & unlatch markers"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Search</span>
+            </button>
+            <button
+              onClick={() => setTargetSpotted(false)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
+              title="Dismiss banner"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </section>
       )}
 
-      {/* Autonomous Person Search Launcher */}
-      <section className="panel highlight-panel">
-        <div className="panel-header">
+      {/* Autonomous Person Search Launcher Card */}
+      <section className="card-minimal bg-dark-900/80 border-cyan-500/30">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 pb-4 border-b border-slate-800">
           <div>
-            <h2>Autonomous Person Finding &amp; Navigation</h2>
-            <p className="subtext">
-              Nav2 static navigation + InsightFace RealSense 3D perception + Flood-Fill map search navigator
+            <div className="flex items-center gap-2">
+              <Target className="w-5 h-5 text-cyan-400" />
+              <h2 className="text-base font-semibold text-white">Autonomous Person Finding &amp; Navigation</h2>
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Nav2 static navigation + InsightFace RealSense 3D perception + Flood-Fill map coverage
             </p>
           </div>
-          <div className={`status-badge ${running ? "active" : "idle"}`}>
-            <span className="dot" />
-            {running ? "SEARCH MISSION RUNNING" : "IDLE"}
+
+          <div className="flex items-center gap-3">
+            <span className={`pill-badge ${running ? "pill-online" : "pill-offline"}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${running ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
+              <span>{running ? "Search Mission Active" : "Standby / Idle"}</span>
+            </span>
           </div>
         </div>
 
         {/* Configuration Row */}
-        <div className="search-config-grid">
-          <div className="config-item">
-            <label htmlFor="select-map">Select Map:</label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
+          <div>
+            <label htmlFor="select-map" className="text-xs text-slate-400 block mb-1">
+              Select Static Map:
+            </label>
             <select
               id="select-map"
               value={selectedMap}
               onChange={(e) => setSelectedMap(e.target.value)}
               disabled={running}
+              className="input-minimal text-xs"
             >
               {maps.length === 0 ? (
                 <option value="my_new_map.yaml">my_new_map.yaml (default)</option>
@@ -238,8 +304,10 @@ export default function PersonFinderTab({ backendUrl }) {
             </select>
           </div>
 
-          <div className="config-item">
-            <label htmlFor="spacing-input">Grid Spacing (m):</label>
+          <div>
+            <label htmlFor="spacing-input" className="text-xs text-slate-400 block mb-1">
+              Grid Spacing (meters):
+            </label>
             <input
               id="spacing-input"
               type="number"
@@ -249,11 +317,14 @@ export default function PersonFinderTab({ backendUrl }) {
               value={spacing}
               onChange={(e) => setSpacing(e.target.value)}
               disabled={running}
+              className="input-minimal text-xs font-mono"
             />
           </div>
 
-          <div className="config-item">
-            <label htmlFor="wall-dist-input">Wall Clearance (m):</label>
+          <div>
+            <label htmlFor="wall-dist-input" className="text-xs text-slate-400 block mb-1">
+              Wall Clearance (meters):
+            </label>
             <input
               id="wall-dist-input"
               type="number"
@@ -263,11 +334,14 @@ export default function PersonFinderTab({ backendUrl }) {
               value={minWallDist}
               onChange={(e) => setMinWallDist(e.target.value)}
               disabled={running}
+              className="input-minimal text-xs font-mono"
             />
           </div>
 
-          <div className="config-item">
-            <label htmlFor="start-spin-dist-input">Start Spin Angle (rad):</label>
+          <div>
+            <label htmlFor="start-spin-dist-input" className="text-xs text-slate-400 block mb-1">
+              Startup Spin (radians):
+            </label>
             <input
               id="start-spin-dist-input"
               type="number"
@@ -277,113 +351,145 @@ export default function PersonFinderTab({ backendUrl }) {
               value={startSpinDist}
               onChange={(e) => setStartSpinDist(e.target.value)}
               disabled={running || !spinAtStart}
+              className="input-minimal text-xs font-mono"
             />
           </div>
         </div>
 
-        <div className="checkbox-row">
-          <label>
+        {/* Checkbox Options */}
+        <div className="flex flex-wrap gap-6 pt-1 text-xs text-slate-300">
+          <label className="flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={spinAtStart}
               onChange={(e) => setSpinAtStart(e.target.checked)}
               disabled={running}
+              className="rounded bg-dark-850 border-slate-700 text-cyan-500 focus:ring-0"
             />
-            Spin at Start Position (360°/180° scan before navigating)
+            <span>Spin at Start Position (panoramic 360°/180° scan before navigating)</span>
           </label>
 
-          <label>
+          <label className="flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={spinCornersOnly}
               onChange={(e) => setSpinCornersOnly(e.target.checked)}
               disabled={running}
+              className="rounded bg-dark-850 border-slate-700 text-cyan-500 focus:ring-0"
             />
-            Spin at Corners Only (skip straight corridors for faster search)
+            <span>Spin at Corners Only (skip in-place rotations along straight corridors)</span>
           </label>
         </div>
 
-        <div className="action-button-row">
+        {/* Action Buttons */}
+        <div className="flex items-center gap-3 pt-2 flex-wrap">
           {!running ? (
             <button
               id="start-person-search-btn"
-              className="btn btn-primary btn-large"
               onClick={handleStartMission}
               disabled={actionLoading}
+              className="btn-primary"
             >
-              🚀 Launch Autonomous Person Search
+              <Play className="w-4 h-4" />
+              <span>Launch Autonomous Person Search</span>
             </button>
           ) : (
             <button
               id="stop-person-search-btn"
-              className="btn btn-danger btn-large"
               onClick={handleStopMission}
               disabled={actionLoading}
+              className="btn-danger"
             >
-              ⏹️ Abort / Stop Person Search
+              <Square className="w-4 h-4" />
+              <span>Abort / Stop Person Search</span>
             </button>
           )}
+
+          <button
+            id="reset-person-search-btn"
+            onClick={handleResetSearch}
+            disabled={actionLoading}
+            className="btn-secondary flex items-center gap-1.5"
+            title="Reset target spotted state and unlatch markers"
+          >
+            <RotateCcw className="w-4 h-4 text-cyan-400" />
+            <span>Reset Search State</span>
+          </button>
         </div>
       </section>
 
-      {/* Grid: Live Camera Stream & Reference Faces */}
-      <div className="split-grid">
-        {/* Left: Real-Time Perception Stream */}
-        <article className="panel">
-          <div className="panel-title">
+      {/* Main Grid: Live Camera Stream & Reference Faces */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Column: Perception Stream (7 cols) */}
+        <article className="lg:col-span-7 card-minimal flex flex-col justify-between">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
             <div>
-              <h3>RealSense Deep Perception Stream</h3>
-              <p className="subtext">ArcFace Bounding Boxes · Similarity Scores · 3D XYZ Coordinates</p>
+              <h3 className="text-sm font-semibold text-slate-200">RealSense Deep Perception Stream</h3>
+              <p className="text-xs text-slate-400">ArcFace Bounding Boxes · 3D Spatial Coordinates</p>
             </div>
-            <div className="btn-group">
+
+            <div className="flex items-center gap-1.5">
               <button
-                className={`btn btn-sm ${!showDepth ? "active" : ""}`}
+                className={`text-xs px-2.5 py-1 rounded-md transition-colors ${
+                  !showDepth ? "bg-cyan-500/20 text-cyan-300 font-medium" : "text-slate-400 hover:bg-slate-800"
+                }`}
                 onClick={() => setShowDepth(false)}
               >
                 RGB Detection
               </button>
               <button
-                className={`btn btn-sm ${showDepth ? "active" : ""}`}
+                className={`text-xs px-2.5 py-1 rounded-md transition-colors ${
+                  showDepth ? "bg-cyan-500/20 text-cyan-300 font-medium" : "text-slate-400 hover:bg-slate-800"
+                }`}
                 onClick={() => setShowDepth(true)}
               >
-                Aligned Depth
+                Depth Colormap
               </button>
               <button
-                className="btn btn-sm"
                 onClick={() => setStreamTs(Date.now())}
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
                 title="Reload stream"
               >
-                🔄
+                <RefreshCw className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          <div className="video-container">
+          <div className="my-3 bg-black/90 rounded-lg border border-slate-800/80 overflow-hidden flex items-center justify-center min-h-[380px] relative">
             <img
               src={`${backendUrl}/api/${showDepth ? "depth_stream" : "stream"}?t=${streamTs}`}
-              alt="Perception Feed"
-              className="stream-img"
-              onError={(e) => {
-                e.target.style.display = "none";
-              }}
-              onLoad={(e) => {
-                e.target.style.display = "block";
-              }}
+              alt="Live Perception Feed"
+              className="w-full max-h-[460px] object-contain"
+              onError={(e) => { e.target.style.display = "none"; }}
+              onLoad={(e) => { e.target.style.display = "block"; }}
             />
+          </div>
+
+          <div className="pt-2 border-t border-slate-800/80 text-xs font-mono text-slate-400 flex justify-between items-center">
+            <span>Intel RealSense D435i</span>
+            <span className="text-slate-500">MJPEG Stream · 30 FPS</span>
           </div>
         </article>
 
-        {/* Right: Face Management */}
-        <div className="side-column">
-          <article className="panel">
-            <div className="panel-title">
-              <h3>Enroll Target Reference Face</h3>
-              <span className="pill green">InsightFace</span>
+        {/* Right Column: Face Enrollment & Gallery (5 cols) */}
+        <div className="lg:col-span-5 flex flex-col gap-6">
+          {/* Enrollment Card */}
+          <article className="card-minimal">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-semibold text-slate-200">Enroll Target Face</h3>
+              </div>
+              <span className="pill-badge bg-emerald-500/10 text-emerald-400 border-emerald-500/30">
+                buffalo_l
+              </span>
             </div>
 
-            <form onSubmit={handleEnrollPerson} className="enroll-form">
-              <div className="form-group">
-                <label htmlFor="person-name-field">Person Name:</label>
+            <form onSubmit={handleEnrollPerson} className="pt-3 flex flex-col gap-3">
+              <div>
+                <label htmlFor="person-name-field" className="text-xs text-slate-400 block mb-1">
+                  Person Name:
+                </label>
                 <input
                   id="person-name-field"
                   type="text"
@@ -391,28 +497,33 @@ export default function PersonFinderTab({ backendUrl }) {
                   value={personName}
                   onChange={(e) => setPersonName(e.target.value)}
                   disabled={enrolling}
+                  className="input-minimal text-xs"
                 />
               </div>
 
-              <div className="form-group">
-                <label>Photo Source:</label>
-                <div className="button-row">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Photo Source:</label>
+                <div className="flex gap-2">
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
                     onClick={() => fileInputRef.current && fileInputRef.current.click()}
                     disabled={enrolling}
+                    className="btn-secondary text-xs flex-1"
                   >
-                    📁 Browse Photo
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload File</span>
                   </button>
+
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
                     onClick={handleTakeSnapshot}
                     disabled={enrolling}
+                    className="btn-secondary text-xs flex-1"
                   >
-                    📷 Camera Snapshot
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Camera Snapshot</span>
                   </button>
+
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -424,14 +535,19 @@ export default function PersonFinderTab({ backendUrl }) {
               </div>
 
               {previewImage && (
-                <div className="preview-container">
-                  <img src={previewImage} alt="Preview" className="preview-thumbnail" />
+                <div className="relative inline-block mt-1">
+                  <img
+                    src={previewImage}
+                    alt="Preview"
+                    className="w-20 h-20 rounded-lg object-cover border-2 border-cyan-400 shadow-sm"
+                  />
                   <button
                     type="button"
-                    className="btn-remove-preview"
                     onClick={() => setPreviewImage(null)}
+                    className="absolute -top-2 -right-2 bg-rose-600 hover:bg-rose-500 text-white rounded-full p-1"
+                    title="Remove preview"
                   >
-                    ✖
+                    <X className="w-3 h-3" />
                   </button>
                 </div>
               )}
@@ -439,51 +555,63 @@ export default function PersonFinderTab({ backendUrl }) {
               <button
                 id="enroll-person-btn"
                 type="submit"
-                className="btn btn-success btn-block"
                 disabled={enrolling || !personName.trim()}
+                className="btn-success text-xs py-2.5 mt-1"
               >
-                {enrolling ? "Enrolling & Extracting Embeddings..." : "💾 Save & Enroll Face"}
+                <UserPlus className="w-4 h-4" />
+                <span>{enrolling ? "Enrolling & Extracting Embedding..." : "Enroll Reference Face"}</span>
               </button>
 
               {enrollFeedback && (
-                <div className={`feedback-alert ${enrollFeedback.type}`}>
+                <div
+                  className={`p-2.5 rounded-lg text-xs font-medium border ${
+                    enrollFeedback.type === "success"
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                      : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                  }`}
+                >
                   {enrollFeedback.text}
                 </div>
               )}
             </form>
           </article>
 
-          {/* Enrolled Gallery */}
-          <article className="panel">
-            <div className="panel-title">
-              <h3>Enrolled Reference Faces</h3>
-              <span className="pill">{facesList.length} Faces</span>
+          {/* Enrolled Reference Gallery */}
+          <article className="card-minimal flex-1">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <h3 className="text-sm font-semibold text-slate-200">Enrolled Reference Gallery</h3>
+              <span className="text-xs text-slate-400 font-mono">{facesList.length} Faces</span>
             </div>
 
-            <div className="faces-gallery">
+            <div className="mt-3 max-h-56 overflow-y-auto space-y-2 pr-1">
               {facesList.length === 0 ? (
-                <div className="empty-state">No reference faces registered. Add one above!</div>
+                <div className="text-xs text-slate-500 text-center py-6">
+                  No reference faces enrolled yet. Use form above to add target persons.
+                </div>
               ) : (
                 facesList.map((face) => (
-                  <div key={face.id} className="face-card">
+                  <div
+                    key={face.id}
+                    className="flex items-center justify-between p-2.5 rounded-lg bg-dark-950/60 border border-slate-800/80 gap-3"
+                  >
                     <img
                       src={`${backendUrl}/reference_faces/${face.image_file}`}
                       alt={face.name}
-                      className="face-avatar"
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-700 bg-slate-900"
                       onError={(e) => {
-                        e.target.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Crect width='48' height='48' fill='%23333'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%23aaa' font-size='14'%3EFace%3C/text%3E%3C/svg%3E";
+                        e.target.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%231e293b'/%3E%3C/svg%3E";
                       }}
                     />
-                    <div className="face-details">
-                      <strong>{face.name}</strong>
-                      <span className="face-date">{face.created_at}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{face.name}</div>
+                      <div className="text-[10px] text-slate-400">{face.created_at}</div>
                     </div>
                     <button
-                      className="btn-delete"
                       onClick={() => handleDeletePerson(face.id, face.name)}
+                      className="p-1.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition-colors"
                       title="Delete reference face"
                     >
-                      🗑️
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))
@@ -493,17 +621,31 @@ export default function PersonFinderTab({ backendUrl }) {
         </div>
       </div>
 
-      {/* Search Mission Process Logs */}
-      <article className="panel console-panel">
-        <div className="panel-title">
-          <h3>Person Finder &amp; Navigator Live Mission Logs</h3>
-          <span className="pill">person_finder_node + map_search_navigator</span>
+      {/* Live Mission Terminal Logs */}
+      <article className="card-minimal">
+        <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-cyan-400" />
+            <h3 className="text-sm font-semibold text-slate-200">
+              Person Finder &amp; Navigator Live Mission Logs
+            </h3>
+          </div>
+          <span className="pill-badge bg-slate-800 text-slate-400 border-slate-700">
+            person_finder_node + map_search_navigator
+          </span>
         </div>
-        <div className="terminal-box" id="person-finder-logs">
+
+        <div className="mt-3 bg-black/90 border border-slate-800/90 rounded-lg p-3 font-mono text-xs text-cyan-300/90 h-44 overflow-y-auto flex flex-col-reverse space-y-reverse space-y-1">
           {logs.length === 0 ? (
-            <div className="term-empty">Logs will appear here once the mission is launched.</div>
+            <div className="text-slate-500 text-center my-auto">
+              Mission logs will stream here when search is initiated.
+            </div>
           ) : (
-            logs.map((line, idx) => <div key={idx} className="log-line">{line}</div>)
+            logs.map((line, idx) => (
+              <div key={idx} className="leading-relaxed break-all">
+                {line}
+              </div>
+            ))
           )}
         </div>
       </article>

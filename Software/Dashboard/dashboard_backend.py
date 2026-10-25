@@ -34,9 +34,12 @@ import numpy as np
 try:
     import rclpy
     from rclpy.node import Node
-    from geometry_msgs.msg import Twist
+    from geometry_msgs.msg import Twist, PointStamped, TransformStamped
     from std_msgs.msg import Bool
     from nav_msgs.msg import Odometry
+    from visualization_msgs.msg import Marker, MarkerArray
+    import tf2_ros
+    import tf2_geometry_msgs
     HAVE_ROS2 = True
 except ImportError:
     HAVE_ROS2 = False
@@ -86,7 +89,7 @@ class FaceDatabase:
     def __init__(self, folder_path=REFERENCE_FACES_DIR, db_file=DATABASE_FILE):
         self.folder_path = folder_path
         self.db_file = db_file
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.persons = []
         os.makedirs(self.folder_path, exist_ok=True)
         self.load()
@@ -212,8 +215,10 @@ class FaceDatabase:
 # Face Recognition & Camera Stream Engine
 # ================================================================
 class VisionStreamEngine:
-    def __init__(self, database):
+    def __init__(self, database, ros_bridge=None, proc_ctrl=None):
         self.database = database
+        self.ros_bridge = ros_bridge
+        self.proc_ctrl = proc_ctrl
         self.face_app = None
         self.model_status = "unloaded"
         self.camera_source = "realsense"
@@ -230,7 +235,13 @@ class VisionStreamEngine:
         self.lock = threading.Lock()
         self.stop_signal = threading.Event()
 
-        self._load_insightface()
+        # Initialize standby blank frame immediately
+        blank = np.zeros((480, 640, 3), dtype=np.uint8)
+        cv2.putText(blank, "Perception Standby", (180, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 200, 255), 2)
+        self.latest_frame = blank
+
+        # Background load model and camera so HTTP server is never blocked
+        threading.Thread(target=self._load_insightface, daemon=True).start()
         self._start_camera_thread()
 
     def _load_insightface(self):
@@ -310,6 +321,14 @@ class VisionStreamEngine:
                     detections = self._run_face_inference(color_image, depth_frame)
                     with self.lock:
                         self.latest_detections = detections
+
+                    if detections and self.ros_bridge:
+                        for d in detections:
+                            if d.get("matched") and d.get("position_3d"):
+                                self.ros_bridge.publish_person_tf(d["name"], d["confidence"], d["position_3d"])
+                                if self.proc_ctrl:
+                                    self.proc_ctrl.target_spotted = True
+                                    self.proc_ctrl.target_info = f"Found {d['name']} ({d['confidence']:.2f})"
 
                 # Draw annotations
                 with self.lock:
@@ -515,6 +534,32 @@ class ProcessController:
         self._log(app_key, "Stopped.")
         return True
 
+    def reset_target(self):
+        with self.lock:
+            self.target_spotted = False
+            self.target_info = None
+        self._log("person_finder", "Person search state reset by user.")
+        return True
+
+    # ── Application 0: Robot Bringup & ROS Bridge ──
+    def start_bringup(self):
+        if self.is_running("bringup"):
+            return False, "Hardware bringup is already running."
+
+        self.stop_app("bringup")
+        self._log("bringup", "Launching Hardware Bringup (mecanum driver, IMU, LiDAR, EKF, TFs)...")
+        self._spawn_process(
+            "bringup",
+            "ros2 launch robot_bringup bringup.launch.py"
+        )
+        time.sleep(2.0)
+        self._log("bringup", "Launching ROS Bridge WebSocket Server (port 9090)...")
+        self._spawn_process(
+            "bringup",
+            "ros2 launch rosbridge_server rosbridge_websocket_launch.xml"
+        )
+        return True, "Hardware bringup and ROS Bridge launched."
+
     # ── Application 1: Frontier Exploration & SLAM ──
     def start_exploration(self):
         if self.is_running("exploration"):
@@ -595,20 +640,15 @@ class ProcessController:
             f"ros2 launch virtual_lab real_navigation.launch.py map:={map_full_path}"
         )
 
-        # Step 2: Person Finder detection node in .venv
-        self._log("person_finder", "Launching Person Finder (InsightFace RealSense node)...")
-        self._spawn_process(
-            "person_finder",
-            f"{python_bin} {finder_script} --source realsense"
-        )
+        time.sleep(3.5)  # Allow Nav2 costmaps and map server to fully activate
 
-        # Step 3: Autonomous Search Navigator
+        # Step 2: Autonomous Search Navigator (perception & TFs handled live by VisionStreamEngine)
         start_spin_flag = "--spin-at-start" if spin_at_start else "--no-spin-at-start"
         corner_flag = "--spin-corners-only" if spin_corners_only else "--spin-all-posts"
         nav_cmd = (
             f"{python_bin} {navigator_script} "
             f"--spacing {spacing} --min-wall-dist {min_wall_dist} "
-            f"{start_spin_flag} --start-spin-dist {start_spin_dist} {corner_flag}"
+            f"{start_spin_flag} --start-spin-dist {start_spin_dist} {corner_flag} --return-home"
         )
         self._log("person_finder", f"Launching Map Coverage Navigator: {nav_cmd}")
         self._spawn_process("person_finder", nav_cmd)
@@ -642,17 +682,30 @@ class DashboardRosNode:
     def __init__(self):
         self.node = None
         self.cmd_pub = None
+        self.target_found_pub = None
+        self.marker_pub = None
+        self.tf_buffer = None
+        self.tf_listener = None
+        self.tf_broadcaster = None
+        self.static_tf_broadcaster = None
         self.latest_odom = {"x": 0.0, "y": 0.0, "yaw": 0.0, "linear": 0.0, "angular": 0.0}
         self.lock = threading.Lock()
+        self.last_tf_pub_t = 0.0
 
         if HAVE_ROS2:
             try:
                 rclpy.init(args=None)
                 self.node = Node("agv_dashboard_backend")
                 self.cmd_pub = self.node.create_publisher(Twist, "/cmd_vel", 10)
+                self.target_found_pub = self.node.create_publisher(Bool, "/camera/face_recognition/target_found", 10)
+                self.marker_pub = self.node.create_publisher(MarkerArray, "camera/face_recognition/person_markers", 10)
+                self.tf_buffer = tf2_ros.Buffer()
+                self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self.node)
+                self.tf_broadcaster = tf2_ros.TransformBroadcaster(self.node)
+                self.static_tf_broadcaster = tf2_ros.StaticTransformBroadcaster(self.node)
                 self.node.create_subscription(Odometry, "/odom", self._odom_cb, 10)
                 threading.Thread(target=self._spin, daemon=True).start()
-                print("[ROS 2] Backend native ROS 2 node initialized.")
+                print("[ROS 2] Backend native ROS 2 node initialized with TF & Target publishers.")
             except Exception as e:
                 print(f"[ROS 2] rclpy init notice: {e}")
 
@@ -677,6 +730,122 @@ class DashboardRosNode:
                 "linear": round(float(msg.twist.twist.linear.x), 2),
                 "angular": round(float(msg.twist.twist.angular.z), 2),
             }
+
+    def publish_person_tf(self, name, confidence, pos_3d, camera_frame="camera_color_optical_frame", target_frame="map"):
+        """Broadcasts dynamic & latched static TF and signals target_found to map_search_navigator."""
+        if not HAVE_ROS2 or self.node is None or self.tf_buffer is None:
+            return
+
+        now_t = time.perf_counter()
+        if now_t - self.last_tf_pub_t < 0.2:  # Throttle to max 5 Hz
+            return
+        self.last_tf_pub_t = now_t
+
+        pt_cam = PointStamped()
+        pt_cam.header.stamp = rclpy.time.Time().to_msg()
+        pt_cam.header.frame_id = camera_frame
+        pt_cam.point.x = float(pos_3d["x"])
+        pt_cam.point.y = float(pos_3d["y"])
+        pt_cam.point.z = float(pos_3d["z"])
+
+        timeout = rclpy.duration.Duration(seconds=0.08)
+        pt_target = None
+        resolved_frame = None
+
+        for frame in (target_frame, "odom", "base_link"):
+            try:
+                if self.tf_buffer.can_transform(frame, camera_frame, rclpy.time.Time(), timeout=timeout):
+                    pt_target = self.tf_buffer.transform(pt_cam, frame, timeout=timeout)
+                    resolved_frame = frame
+                    break
+            except Exception:
+                continue
+
+        if pt_target is None:
+            return
+
+        stamp = self.node.get_clock().now().to_msg()
+        clean_name = name.lower().replace(" ", "_")
+
+        # 1. Dynamic TF: map -> person_<name>
+        t = TransformStamped()
+        t.header.stamp = stamp
+        t.header.frame_id = resolved_frame
+        t.child_frame_id = f"person_{clean_name}"
+        t.transform.translation.x = float(pt_target.point.x)
+        t.transform.translation.y = float(pt_target.point.y)
+        t.transform.translation.z = float(pt_target.point.z)
+        t.transform.rotation.w = 1.0
+        self.tf_broadcaster.sendTransform(t)
+
+        # 2. Permanent Latched Static TF: map -> target_<name>_final
+        static_t = TransformStamped()
+        static_t.header.stamp = stamp
+        static_t.header.frame_id = resolved_frame
+        static_t.child_frame_id = f"target_{clean_name}_final"
+        static_t.transform.translation.x = float(pt_target.point.x)
+        static_t.transform.translation.y = float(pt_target.point.y)
+        static_t.transform.translation.z = float(pt_target.point.z)
+        static_t.transform.rotation.w = 1.0
+        self.static_tf_broadcaster.sendTransform(static_t)
+
+        # 3. Publish /camera/face_recognition/target_found (triggers return to home in map_search_navigator!)
+        self.target_found_pub.publish(Bool(data=True))
+
+        # 4. RViz 3D Markers
+        ma = MarkerArray()
+        cyl = Marker()
+        cyl.header.frame_id = resolved_frame
+        cyl.header.stamp = stamp
+        cyl.ns = "target_person"
+        cyl.id = 0
+        cyl.type = Marker.CYLINDER
+        cyl.action = Marker.ADD
+        cyl.pose.position.x = float(pt_target.point.x)
+        cyl.pose.position.y = float(pt_target.point.y)
+        cyl.pose.position.z = max(0.4, float(pt_target.point.z) / 2.0)
+        cyl.pose.orientation.w = 1.0
+        cyl.scale.x = 0.35
+        cyl.scale.y = 0.35
+        cyl.scale.z = 1.2
+        cyl.color.r, cyl.color.g, cyl.color.b, cyl.color.a = 0.0, 1.0, 0.0, 0.90
+        cyl.lifetime = rclpy.duration.Duration(seconds=0).to_msg()
+        ma.markers.append(cyl)
+
+        txt = Marker()
+        txt.header.frame_id = resolved_frame
+        txt.header.stamp = stamp
+        txt.ns = "target_person_label"
+        txt.id = 1
+        txt.type = Marker.TEXT_VIEW_FACING
+        txt.action = Marker.ADD
+        txt.pose.position.x = float(pt_target.point.x)
+        txt.pose.position.y = float(pt_target.point.y)
+        txt.pose.position.z = float(pt_target.point.z) + 0.35
+        txt.pose.orientation.w = 1.0
+        txt.scale.z = 0.25
+        txt.text = f"[TARGET LOCKED] {name} ({confidence:.2f})"
+        txt.color.r, txt.color.g, txt.color.b, txt.color.a = 0.1, 1.0, 0.1, 1.0
+        txt.lifetime = rclpy.duration.Duration(seconds=0).to_msg()
+        ma.markers.append(txt)
+
+        self.marker_pub.publish(ma)
+        print(f"[PERCEPTION TF] Published '{static_t.child_frame_id}' on {resolved_frame} (X={pt_target.point.x:+.2f}m, Y={pt_target.point.y:+.2f}m) + target_found")
+
+    def clear_person_markers(self):
+        """Clears 3D RViz markers and unlatches target_found state."""
+        if not HAVE_ROS2 or self.node is None:
+            return
+        if self.marker_pub:
+            ma = MarkerArray()
+            m = Marker()
+            m.action = Marker.DELETEALL
+            ma.markers.append(m)
+            self.marker_pub.publish(ma)
+        if self.target_found_pub:
+            self.target_found_pub.publish(Bool(data=False))
+        self.last_tf_pub_t = 0.0
+        print("[ROS 2] Cleared person markers and reset target_found to False.")
 
     def publish_cmd_vel(self, vx, vy, wz):
         if self.cmd_pub:
@@ -748,6 +917,7 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
                 "odom": odom,
                 "enrolled_faces_count": len(self.database.persons),
                 "apps": {
+                    "bringup": self.proc_ctrl.is_running("bringup"),
                     "exploration": self.proc_ctrl.is_running("exploration"),
                     "person_finder": self.proc_ctrl.is_running("person_finder"),
                     "motion_test": self.proc_ctrl.is_running("motion_test"),
@@ -891,8 +1061,17 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
             except Exception:
                 body = {}
 
+        # ── 0. Robot Hardware Bringup & ROS Bridge ──
+        if path == "/api/app/bringup/start":
+            ok, msg = self.proc_ctrl.start_bringup()
+            self._send_json({"success": ok, "message": msg}, 200 if ok else 400)
+
+        elif path == "/api/app/bringup/stop":
+            ok = self.proc_ctrl.stop_app("bringup")
+            self._send_json({"success": ok})
+
         # ── 1. Teleop Control ──
-        if path == "/api/teleop/cmd_vel":
+        elif path == "/api/teleop/cmd_vel":
             vx = float(body.get("linear_x", 0.0))
             vy = float(body.get("linear_y", 0.0))  # Mecanum strafe!
             wz = float(body.get("angular_z", 0.0))
@@ -979,6 +1158,14 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
             ok = self.proc_ctrl.stop_app("person_finder")
             self._send_json({"success": ok})
 
+        elif path == "/api/app/person_finder/reset":
+            self.proc_ctrl.reset_target()
+            if self.ros_bridge:
+                self.ros_bridge.clear_person_markers()
+            with self.vision.lock:
+                self.vision.latest_detections = []
+            self._send_json({"success": True, "message": "Person search reset."})
+
         # ── 5. Motion Test ──
         elif path == "/api/motion_test/start":
             test_type = body.get("test", "forward")
@@ -1002,6 +1189,7 @@ def main():
     parser = argparse.ArgumentParser(description="AGV Central Dashboard Backend Service")
     parser.add_argument("--host", type=str, default=DEFAULT_HTTP_HOST, help="HTTP host (0.0.0.0)")
     parser.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT, help="HTTP port (5001)")
+    parser.add_argument("--with-bringup", action="store_true", help="Auto launch robot hardware bringup & rosbridge")
     args = parser.parse_args()
 
     print("\n=======================================================")
@@ -1009,23 +1197,29 @@ def main():
     print(f" Reference Faces: {REFERENCE_FACES_DIR}")
     print(f" Maps Directory:  {MAPS_DIR}")
     print(f" HTTP Endpoint:   http://{args.host}:{args.port}")
+    if args.with_bringup:
+        print(" Auto-Bringup:    ENABLED (Hardware Bringup + ROS Bridge)")
     print("=======================================================\n")
 
     database = FaceDatabase()
-    vision = VisionStreamEngine(database)
     proc_ctrl = ProcessController()
     ros_bridge = DashboardRosNode()
+    vision = VisionStreamEngine(database, ros_bridge=ros_bridge, proc_ctrl=proc_ctrl)
 
     DashboardAPIHandler.database = database
     DashboardAPIHandler.vision = vision
     DashboardAPIHandler.proc_ctrl = proc_ctrl
     DashboardAPIHandler.ros_bridge = ros_bridge
 
+    if args.with_bringup:
+        proc_ctrl.start_bringup()
+
     server = ThreadingHTTPServer((args.host, args.port), DashboardAPIHandler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[BACKEND] Stopping all running applications...")
+        proc_ctrl.stop_app("bringup")
         proc_ctrl.stop_app("exploration")
         proc_ctrl.stop_app("person_finder")
         proc_ctrl.stop_app("motion_test")

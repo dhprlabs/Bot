@@ -1,0 +1,23 @@
+[Unit]
+Description=JetBot AGV Mission & Perception Dashboard (Backend + Frontend)
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=student
+Group=student
+WorkingDirectory=/home/student/jetbot/Bot/Software/Dashboard
+ExecStart=/home/student/jetbot/Bot/Software/Dashboard/start_dashboard_all.sh
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=10
+Environment=HOME=/home/student
+Environment=USER=student
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

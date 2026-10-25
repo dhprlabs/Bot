@@ -333,6 +333,14 @@ void Explore::returnToInitialPose()
 
   auto send_goal_options =
       rclcpp_action::Client<nav2_msgs::action::NavigateToPose>::SendGoalOptions();
+  send_goal_options.result_callback =
+      [this](const NavigationGoalHandle::WrappedResult& result) {
+        if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
+          RCLCPP_INFO(logger_, "Successfully returned to initial pose.");
+        } else {
+          RCLCPP_WARN(logger_, "Failed or interrupted while returning to initial pose.");
+        }
+      };
   move_base_client_->async_send_goal(goal, send_goal_options);
 }
 
@@ -396,11 +404,16 @@ void Explore::start()
 void Explore::stop(bool finished_exploring)
 {
   RCLCPP_INFO(logger_, "Exploration stopped.");
-  move_base_client_->async_cancel_all_goals();
   exploring_timer_->cancel();
 
   if (return_to_init_ && finished_exploring) {
-    returnToInitialPose();
+    // Wait for prior goals cancellation to be acknowledged by Nav2 before sending the return-home goal
+    move_base_client_->async_cancel_all_goals(
+        [this](auto) {
+          returnToInitialPose();
+        });
+  } else {
+    move_base_client_->async_cancel_all_goals();
   }
 }
 
