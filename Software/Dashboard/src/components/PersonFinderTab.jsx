@@ -16,7 +16,9 @@ import {
   AlertCircle,
   Terminal,
   X,
+  Home,
 } from "lucide-react";
+import NavParamsCard from "./NavParamsCard.jsx";
 
 export default function PersonFinderTab({ backendUrl }) {
   const [running, setRunning] = useState(false);
@@ -32,6 +34,8 @@ export default function PersonFinderTab({ backendUrl }) {
   const [spinAtStart, setSpinAtStart] = useState(true);
   const [startSpinDist, setStartSpinDist] = useState(3.14);
   const [spinCornersOnly, setSpinCornersOnly] = useState(true);
+  const [returnHomeOnFinish, setReturnHomeOnFinish] = useState(true);
+  const [returningHome, setReturningHome] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
 
   // Face enrollment state
@@ -103,6 +107,7 @@ export default function PersonFinderTab({ backendUrl }) {
           spin_at_start: spinAtStart,
           start_spin_dist: parseFloat(startSpinDist),
           spin_corners_only: spinCornersOnly,
+          return_home: returnHomeOnFinish,
         }),
       });
       const data = await res.json();
@@ -139,6 +144,23 @@ export default function PersonFinderTab({ backendUrl }) {
       console.error("Failed to reset search:", err);
     } finally {
       setActionLoading(false);
+    }
+  }
+
+  async function handleReturnHome() {
+    setReturningHome(true);
+    try {
+      const res = await fetch(`${backendUrl}/api/nav/return_home`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "person_finder" }),
+      });
+      const data = await res.json();
+      if (!res.ok) alert(data.message || "Failed to send return-home goal");
+    } catch (err) {
+      alert("Error returning home: " + err.message);
+    } finally {
+      setTimeout(() => setReturningHome(false), 1000);
     }
   }
 
@@ -379,6 +401,17 @@ export default function PersonFinderTab({ backendUrl }) {
             />
             <span>Spin at Corners Only (skip in-place rotations along straight corridors)</span>
           </label>
+
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={returnHomeOnFinish}
+              onChange={(e) => setReturnHomeOnFinish(e.target.checked)}
+              disabled={running}
+              className="rounded bg-dark-850 border-slate-700 text-cyan-500 focus:ring-0"
+            />
+            <span>Return to Home automatically when finished / target found</span>
+          </label>
         </div>
 
         {/* Action Buttons */}
@@ -415,8 +448,22 @@ export default function PersonFinderTab({ backendUrl }) {
             <RotateCcw className="w-4 h-4 text-cyan-400" />
             <span>Reset Search State</span>
           </button>
+
+          <button
+            id="return-home-person-btn"
+            onClick={handleReturnHome}
+            disabled={!running || returningHome}
+            className="btn-secondary flex items-center gap-1.5"
+            title="Stop patrol waypoints and navigate back to starting home pose"
+          >
+            <Home className="w-4 h-4 text-cyan-400" />
+            <span>{returningHome ? "Sending Home..." : "Return to Home"}</span>
+          </button>
         </div>
       </section>
+
+      {/* Collapsible Nav2 Footprint & Costmap Parameters */}
+      <NavParamsCard backendUrl={backendUrl} isNavActive={running} />
 
       {/* Main Grid: Live Camera Stream & Reference Faces */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -10,7 +10,9 @@ import {
   Activity,
   FolderOpen,
   Terminal,
+  Home,
 } from "lucide-react";
+import NavParamsCard from "./NavParamsCard.jsx";
 
 export default function ExplorationTab({ backendUrl, rosConnected, odom, mapMeta, mapCanvasRef }) {
   const [running, setRunning] = useState(false);
@@ -20,6 +22,8 @@ export default function ExplorationTab({ backendUrl, rosConnected, odom, mapMeta
   const [mapsList, setMapsList] = useState([]);
   const [logs, setLogs] = useState([]);
   const [actionLoading, setActionLoading] = useState(false);
+  const [returnHomeOnFinish, setReturnHomeOnFinish] = useState(true);
+  const [returningHome, setReturningHome] = useState(false);
 
   useEffect(() => {
     fetchMaps();
@@ -53,7 +57,11 @@ export default function ExplorationTab({ backendUrl, rosConnected, odom, mapMeta
   async function handleStartExploration() {
     setActionLoading(true);
     try {
-      const res = await fetch(`${backendUrl}/api/app/exploration/start`, { method: "POST" });
+      const res = await fetch(`${backendUrl}/api/app/exploration/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ return_home: returnHomeOnFinish }),
+      });
       const data = await res.json();
       if (!res.ok) alert(data.message || "Failed to start exploration");
       else setRunning(true);
@@ -61,6 +69,23 @@ export default function ExplorationTab({ backendUrl, rosConnected, odom, mapMeta
       alert("Error starting exploration: " + e.message);
     } finally {
       setActionLoading(false);
+    }
+  }
+
+  async function handleReturnHome() {
+    setReturningHome(true);
+    try {
+      const res = await fetch(`${backendUrl}/api/nav/return_home`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "exploration" }),
+      });
+      const data = await res.json();
+      if (!res.ok) alert(data.message || "Failed to send return-home goal");
+    } catch (e) {
+      alert("Error returning home: " + e.message);
+    } finally {
+      setTimeout(() => setReturningHome(false), 1000);
     }
   }
 
@@ -184,8 +209,35 @@ export default function ExplorationTab({ backendUrl, rosConnected, odom, mapMeta
             <Play className="w-4 h-4" />
             <span>Resume Search</span>
           </button>
+
+          <button
+            id="return-home-explore-btn"
+            onClick={handleReturnHome}
+            disabled={!running || returningHome}
+            className="btn-secondary"
+            title="Pause frontier search and navigate back to starting home pose"
+          >
+            <Home className="w-4 h-4 text-cyan-400" />
+            <span>{returningHome ? "Sending Home..." : "Return to Home"}</span>
+          </button>
+        </div>
+
+        <div className="pt-3 text-xs text-slate-300">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={returnHomeOnFinish}
+              onChange={(e) => setReturnHomeOnFinish(e.target.checked)}
+              disabled={running}
+              className="rounded bg-dark-850 border-slate-700 text-cyan-500 focus:ring-0"
+            />
+            <span>Return to Home automatically when frontier exploration finishes</span>
+          </label>
         </div>
       </section>
+
+      {/* Collapsible Nav2 Footprint & Costmap Parameters */}
+      <NavParamsCard backendUrl={backendUrl} isNavActive={running} />
 
       {/* Main Grid: Occupancy Grid Map & Telemetry/Saver */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -23,12 +23,17 @@ import sys
 import threading
 import time
 import uuid
+
+# Ensure consistent ROS 2 domain and DDS discovery environment
+os.environ.setdefault("ROS_DOMAIN_ID", "5")
+os.environ.setdefault("ROS_LOCALHOST_ONLY", "0")
 from collections import deque
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
 import cv2
 import numpy as np
+import yaml
 
 # Try importing rclpy for ROS 2 native topics
 try:
@@ -56,6 +61,7 @@ SEGMENTATION_VENV_PYTHON = os.path.join(SEGMENTATION_DIR, ".venv", "bin", "pytho
 REFERENCE_FACES_DIR = os.path.join(SEGMENTATION_DIR, "reference_faces")
 DATABASE_FILE = os.path.join(REFERENCE_FACES_DIR, "database.json")
 ROS_WORKSPACE = os.path.join(WORKSPACE_ROOT, "Bot", "Software", "Ros")
+NAV_REAL_YAML = os.path.join(ROS_WORKSPACE, "src", "virtual_lab", "config", "navigation_real.yaml")
 MOTION_TEST_SCRIPT = os.path.join(ROS_WORKSPACE, "test_scripts", "motion_test.py")
 
 DEFAULT_HTTP_HOST = "0.0.0.0"
@@ -77,7 +83,11 @@ def normalize_embedding(embedding):
 
 def get_bash_prefix():
     """Generates source prefix for ROS 2 commands."""
+    domain_id = os.environ.get("ROS_DOMAIN_ID", "5")
+    localhost_only = os.environ.get("ROS_LOCALHOST_ONLY", "0")
     return (
+        f"export ROS_DOMAIN_ID={domain_id}; "
+        f"export ROS_LOCALHOST_ONLY={localhost_only}; "
         "source /opt/ros/humble/setup.bash 2>/dev/null || true; "
         f"source {os.path.join(ROS_WORKSPACE, 'install', 'setup.bash')} 2>/dev/null || true; "
     )
@@ -438,12 +448,18 @@ class VisionStreamEngine:
 # ================================================================
 class ProcessController:
     """Manages launch files and nodes for both applications and motion test."""
-    def __init__(self):
+    def __init__(self, ros_bridge=None):
         self.processes = {}  # key -> list of subprocess.Popen
         self.logs = {}       # key -> deque
         self.lock = threading.Lock()
+        self.ros_bridge = ros_bridge
         self.target_spotted = False
         self.target_info = None
+        self.auto_return_home_exploration = True
+        self.explore_returning_home = False
+        self.explore_finish_handled = False
+        self.person_navigator_proc = None
+        self.return_home_proc = None
 
     def _log(self, app_key, message):
         with self.lock:
@@ -497,6 +513,14 @@ class ProcessController:
                         if "TARGET DETECTED" in clean_line or "TARGET LOCATED" in clean_line:
                             self.target_spotted = True
                             self.target_info = clean_line
+                        if k == "exploration":
+                            if "Returning to initial pose" in clean_line:
+                                self.explore_returning_home = True
+                            elif (
+                                "No frontiers found, stopping" in clean_line
+                                or "All frontiers traversed/tried out, stopping" in clean_line
+                            ):
+                                self._handle_exploration_finished()
             except Exception:
                 pass
             finally:
@@ -561,16 +585,47 @@ class ProcessController:
         return True, "Hardware bringup and ROS Bridge launched."
 
     # ── Application 1: Frontier Exploration & SLAM ──
-    def start_exploration(self):
+    def _handle_exploration_finished(self):
+        with self.lock:
+            if self.explore_finish_handled:
+                return
+            self.explore_finish_handled = True
+            should_auto_return = self.auto_return_home_exploration
+
+        if not should_auto_return:
+            return
+
+        def delayed_check():
+            time.sleep(2.5)
+            if not self.is_running("exploration"):
+                return
+            if self.explore_returning_home:
+                self._log("exploration", "[NAV2] Frontier exploration finished; explore node is returning to initial pose.")
+                return
+            self._log("exploration", "[NAV2] Frontier exploration finished; sending Return-to-Home goal...")
+            self.return_to_home(app_key="exploration", pause_explore=False)
+
+        threading.Thread(target=delayed_check, daemon=True).start()
+
+    def start_exploration(self, return_home=True):
         if self.is_running("exploration"):
             return False, "Exploration is already running."
 
         self.stop_app("exploration")
+        self.auto_return_home_exploration = bool(return_home)
+        self.explore_returning_home = False
+        self.explore_finish_handled = False
+        if self.ros_bridge:
+            self.ros_bridge.reset_home_pose()
+
         self._log("exploration", "Starting SLAM Toolbox & Nav2 stack...")
         self._spawn_process(
             "exploration",
             "ros2 launch virtual_lab real_navigation_with_slam.launch.py"
         )
+
+        if self.ros_bridge:
+            self.ros_bridge.schedule_record_home_pose(max_wait_sec=15.0)
 
         time.sleep(3.0)
         self._log("exploration", "Starting Frontier Exploration node...")
@@ -617,13 +672,16 @@ class ProcessController:
 
     # ── Application 2: Autonomous Person Finding ──
     def start_person_finder(self, map_name="my_new_map.yaml", spacing=0.5, min_wall_dist=0.3,
-                            spin_at_start=True, start_spin_dist=3.14, spin_corners_only=True):
+                            spin_at_start=True, start_spin_dist=3.14, spin_corners_only=True,
+                            return_home=True):
         if self.is_running("person_finder"):
             return False, "Person finder application is already running."
 
         self.target_spotted = False
         self.target_info = None
         self.stop_app("person_finder")
+        if self.ros_bridge:
+            self.ros_bridge.reset_home_pose()
 
         map_full_path = os.path.join(MAPS_DIR, map_name)
         if not os.path.exists(map_full_path):
@@ -640,20 +698,69 @@ class ProcessController:
             f"ros2 launch virtual_lab real_navigation.launch.py map:={map_full_path}"
         )
 
+        if self.ros_bridge:
+            self.ros_bridge.schedule_record_home_pose(max_wait_sec=15.0)
+
         time.sleep(3.5)  # Allow Nav2 costmaps and map server to fully activate
 
         # Step 2: Autonomous Search Navigator (perception & TFs handled live by VisionStreamEngine)
         start_spin_flag = "--spin-at-start" if spin_at_start else "--no-spin-at-start"
         corner_flag = "--spin-corners-only" if spin_corners_only else "--spin-all-posts"
+        home_flag = "--return-home" if return_home else "--no-return-home"
         nav_cmd = (
             f"{python_bin} {navigator_script} "
             f"--spacing {spacing} --min-wall-dist {min_wall_dist} "
-            f"{start_spin_flag} --start-spin-dist {start_spin_dist} {corner_flag} --return-home"
+            f"{start_spin_flag} --start-spin-dist {start_spin_dist} {corner_flag} {home_flag}"
         )
         self._log("person_finder", f"Launching Map Coverage Navigator: {nav_cmd}")
-        self._spawn_process("person_finder", nav_cmd)
+        self.person_navigator_proc = self._spawn_process("person_finder", nav_cmd)
 
         return True, "Autonomous person finding mission launched."
+
+    def return_to_home(self, app_key=None, pause_explore=True):
+        """Pause/stop active autonomous goal and send Nav2 NavigateToPose back to recorded home pose."""
+        explore_active = self.is_running("exploration")
+        finder_active = self.is_running("person_finder")
+        if not explore_active and not finder_active:
+            return False, "No active Nav2 stack found. Start SLAM & Exploration or Person Finder first."
+
+        log_key = app_key if app_key in ("exploration", "person_finder") else (
+            "exploration" if explore_active else "person_finder"
+        )
+
+        if pause_explore and explore_active:
+            self.pause_resume_exploration(False)
+            time.sleep(0.4)
+
+        if finder_active and self.person_navigator_proc and self.person_navigator_proc.poll() is None:
+            self._log("person_finder", "[NAV2] Stopping search patrol script to return home...")
+            try:
+                os.killpg(os.getpgid(self.person_navigator_proc.pid), signal.SIGINT)
+                time.sleep(0.6)
+            except Exception:
+                pass
+
+        if self.return_home_proc and self.return_home_proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(self.return_home_proc.pid), signal.SIGINT)
+            except Exception:
+                pass
+
+        hp = self.ros_bridge.get_home_pose() if self.ros_bridge else {"x": 0.0, "y": 0.0, "qz": 0.0, "qw": 1.0}
+        x = round(float(hp["x"]), 4)
+        y = round(float(hp["y"]), 4)
+        qz = round(float(hp["qz"]), 6)
+        qw = round(float(hp["qw"]), 6)
+
+        goal_yaml = (
+            f"{{pose: {{header: {{frame_id: 'map'}}, "
+            f"pose: {{position: {{x: {x}, y: {y}, z: 0.0}}, "
+            f"orientation: {{x: 0.0, y: 0.0, z: {qz}, w: {qw}}}}}}}}}"
+        )
+        cmd = f"ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \"{goal_yaml}\""
+        self._log(log_key, f"[NAV2] Returning to Home pose (X={x:+.2f}m, Y={y:+.2f}m)...")
+        self.return_home_proc = self._spawn_process(log_key, cmd)
+        return True, f"Returning to home pose (X={x:+.2f}m, Y={y:+.2f}m)."
 
     # ── Application 4: Motion Test ──
     def start_motion_test(self, test_type="forward", value=0.5):
@@ -689,6 +796,7 @@ class DashboardRosNode:
         self.tf_broadcaster = None
         self.static_tf_broadcaster = None
         self.latest_odom = {"x": 0.0, "y": 0.0, "yaw": 0.0, "linear": 0.0, "angular": 0.0}
+        self.home_pose = {"x": 0.0, "y": 0.0, "qz": 0.0, "qw": 1.0, "recorded": False}
         self.lock = threading.Lock()
         self.last_tf_pub_t = 0.0
 
@@ -715,6 +823,46 @@ class DashboardRosNode:
                 rclpy.spin_once(self.node, timeout_sec=0.1)
             except Exception:
                 break
+
+    def reset_home_pose(self):
+        with self.lock:
+            self.home_pose = {"x": 0.0, "y": 0.0, "qz": 0.0, "qw": 1.0, "recorded": False}
+
+    def record_home_pose(self):
+        """Capture current map -> base_link pose as the mission's home pose."""
+        if not HAVE_ROS2 or self.tf_buffer is None:
+            return False
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                "map", "base_link", rclpy.time.Time(),
+                timeout=rclpy.duration.Duration(seconds=0.2),
+            )
+            with self.lock:
+                self.home_pose = {
+                    "x": float(tf.transform.translation.x),
+                    "y": float(tf.transform.translation.y),
+                    "qz": float(tf.transform.rotation.z),
+                    "qw": float(tf.transform.rotation.w),
+                    "recorded": True,
+                }
+            return True
+        except Exception:
+            return False
+
+    def schedule_record_home_pose(self, max_wait_sec=15.0):
+        """Wait in background until map -> base_link TF is available, then record home pose."""
+        def _wait_and_record():
+            deadline = time.perf_counter() + max_wait_sec
+            while time.perf_counter() < deadline:
+                if self.record_home_pose():
+                    return
+                time.sleep(0.5)
+
+        threading.Thread(target=_wait_and_record, daemon=True).start()
+
+    def get_home_pose(self):
+        with self.lock:
+            return dict(self.home_pose)
 
     def _odom_cb(self, msg: Odometry):
         p = msg.pose.pose.position
@@ -864,6 +1012,226 @@ class DashboardRosNode:
 
 
 # ================================================================
+# Navigation Parameters Manager (navigation_real.yaml)
+# ================================================================
+NAV_PARAMS_LOCK = threading.Lock()
+
+
+def _parse_footprint_points(footprint_val):
+    """Parse a Nav2 footprint string or list into [[x, y], ...] floats."""
+    if isinstance(footprint_val, str):
+        pts = json.loads(footprint_val)
+    elif isinstance(footprint_val, list):
+        pts = footprint_val
+    else:
+        raise ValueError("Footprint must be a JSON polygon string like '[[0.12, 0.125], ...]'")
+
+    if not isinstance(pts, list) or len(pts) < 3:
+        raise ValueError("Footprint polygon must have at least 3 [x, y] vertices.")
+
+    cleaned = []
+    for pt in pts:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ValueError("Each footprint vertex must be [x, y].")
+        cleaned.append([round(float(pt[0]), 4), round(float(pt[1]), 4)])
+    return cleaned
+
+
+def read_nav_real_params():
+    """Read current costmap & controller parameters from navigation_real.yaml."""
+    with NAV_PARAMS_LOCK:
+        if not os.path.exists(NAV_REAL_YAML):
+            raise FileNotFoundError(f"Config file not found: {NAV_REAL_YAML}")
+        with open(NAV_REAL_YAML, "r", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+
+    local_params = cfg.get("local_costmap", {}).get("local_costmap", {}).get("ros__parameters", {})
+    global_params = cfg.get("global_costmap", {}).get("global_costmap", {}).get("ros__parameters", {})
+    ctrl_params = cfg.get("controller_server", {}).get("ros__parameters", {})
+    follow_params = ctrl_params.get("FollowPath", {})
+    goal_params = ctrl_params.get("general_goal_checker", {})
+
+    raw_fp = local_params.get("footprint") or global_params.get("footprint")
+    if raw_fp:
+        pts = _parse_footprint_points(raw_fp)
+        half_x = max(abs(p[0]) for p in pts)
+        half_y = max(abs(p[1]) for p in pts)
+        fp_str = json.dumps(pts)
+    else:
+        r = float(local_params.get("robot_radius", 0.16))
+        half_x = r
+        half_y = r
+        fp_str = json.dumps([[r, r], [r, -r], [-r, -r], [-r, r]])
+
+    return {
+        "footprint": fp_str,
+        "half_length_x": round(half_x, 4),
+        "half_width_y": round(half_y, 4),
+        "local_inflation_radius": float(local_params.get("inflation_layer", {}).get("inflation_radius", 0.18)),
+        "global_inflation_radius": float(global_params.get("inflation_layer", {}).get("inflation_radius", 0.18)),
+        "cost_scaling_factor": float(local_params.get("inflation_layer", {}).get("cost_scaling_factor", 3.0)),
+        "max_vel_x": float(follow_params.get("max_vel_x", 0.22)),
+        "max_vel_theta": float(follow_params.get("max_vel_theta", 0.8)),
+        "xy_goal_tolerance": float(goal_params.get("xy_goal_tolerance", 0.15)),
+        "yaw_goal_tolerance": float(goal_params.get("yaw_goal_tolerance", 0.20)),
+        "yaml_path": NAV_REAL_YAML,
+    }
+
+
+def _fmt_float(val):
+    """Format a float ensuring a decimal point so ROS 2 YAML parses it as double, not int."""
+    s = f"{float(val):.4f}".rstrip("0")
+    return s + "0" if s.endswith(".") else s
+
+
+def _replace_yaml_kv(line, key, formatted_val):
+    """Replace `key: <old>` in a YAML line while preserving indentation and trailing comment."""
+    m = re.match(rf"^(\s*{re.escape(key)}\s*:\s*)(.*?)(\s*(?:#.*)?)$", line)
+    if not m:
+        return line, False
+    return f"{m.group(1)}{formatted_val}{m.group(3)}", True
+
+
+def update_nav_real_params(payload):
+    """Validate and update navigation_real.yaml in place, preserving comments and formatting."""
+    current = read_nav_real_params()
+
+    if payload.get("footprint"):
+        pts = _parse_footprint_points(payload["footprint"])
+    else:
+        hx = float(payload.get("half_length_x", current["half_length_x"]))
+        hy = float(payload.get("half_width_y", current["half_width_y"]))
+        if not (0.03 <= hx <= 1.0 and 0.03 <= hy <= 1.0):
+            raise ValueError("Footprint half-length X and half-width Y must be between 0.03 and 1.0 m.")
+        pts = [[round(hx, 4), round(hy, 4)], [round(hx, 4), round(-hy, 4)],
+               [round(-hx, 4), round(-hy, 4)], [round(-hx, 4), round(hy, 4)]]
+
+    footprint_str = json.dumps(pts)
+    local_inf = float(payload.get("local_inflation_radius", current["local_inflation_radius"]))
+    global_inf = float(payload.get("global_inflation_radius", current["global_inflation_radius"]))
+    cost_scale = float(payload.get("cost_scaling_factor", current["cost_scaling_factor"]))
+    max_vx = float(payload.get("max_vel_x", current["max_vel_x"]))
+    max_vt = float(payload.get("max_vel_theta", current["max_vel_theta"]))
+    xy_tol = float(payload.get("xy_goal_tolerance", current["xy_goal_tolerance"]))
+    yaw_tol = float(payload.get("yaw_goal_tolerance", current["yaw_goal_tolerance"]))
+
+    for label, val, lo, hi in (
+        ("local_inflation_radius", local_inf, 0.05, 2.0),
+        ("global_inflation_radius", global_inf, 0.05, 2.0),
+        ("cost_scaling_factor", cost_scale, 0.1, 20.0),
+        ("max_vel_x", max_vx, 0.05, 1.5),
+        ("max_vel_theta", max_vt, 0.1, 3.5),
+        ("xy_goal_tolerance", xy_tol, 0.02, 1.0),
+        ("yaw_goal_tolerance", yaw_tol, 0.02, 3.14),
+    ):
+        if not (lo <= val <= hi):
+            raise ValueError(f"{label} must be between {lo} and {hi}.")
+
+    with NAV_PARAMS_LOCK:
+        with open(NAV_REAL_YAML, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines(keepends=True)
+
+        top_section = None
+        sub_section = None
+        updated_lines = []
+
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+            if stripped and not stripped.startswith("#"):
+                if indent == 0 and stripped.endswith(":"):
+                    top_section = stripped[:-1]
+                    sub_section = None
+                elif top_section == "controller_server" and indent == 4 and stripped.endswith(":"):
+                    sub_section = stripped[:-1]
+                elif top_section in ("local_costmap", "global_costmap"):
+                    if indent == 6 and stripped.endswith(":"):
+                        sub_section = stripped[:-1]
+                    elif indent <= 4:
+                        sub_section = None
+
+            line = raw_line
+            if top_section in ("local_costmap", "global_costmap"):
+                if indent == 6:
+                    if re.match(r"^\s*(footprint|robot_radius)\s*:", line):
+                        indent_str = " " * indent
+                        eol = "\n" if line.endswith("\n") else ""
+                        line = f'{indent_str}footprint: "{footprint_str}"{eol}'
+                elif indent == 8 and sub_section == "inflation_layer":
+                    inf_val = local_inf if top_section == "local_costmap" else global_inf
+                    line, changed = _replace_yaml_kv(line, "inflation_radius", _fmt_float(inf_val))
+                    if not changed:
+                        line, _ = _replace_yaml_kv(line, "cost_scaling_factor", _fmt_float(cost_scale))
+            elif top_section == "controller_server" and indent == 6:
+                if sub_section == "general_goal_checker":
+                    line, changed = _replace_yaml_kv(line, "xy_goal_tolerance", _fmt_float(xy_tol))
+                    if not changed:
+                        line, _ = _replace_yaml_kv(line, "yaw_goal_tolerance", _fmt_float(yaw_tol))
+                elif sub_section == "FollowPath":
+                    for k, v in (
+                        ("max_vel_x", _fmt_float(max_vx)),
+                        ("max_speed_xy", _fmt_float(max_vx)),
+                        ("max_vel_theta", _fmt_float(max_vt)),
+                        ("xy_goal_tolerance", _fmt_float(xy_tol)),
+                    ):
+                        line, changed = _replace_yaml_kv(line, k, v)
+                        if changed:
+                            break
+            elif top_section == "behavior_server" and indent == 4:
+                line, _ = _replace_yaml_kv(line, "max_rotational_vel", _fmt_float(max_vt))
+            elif top_section == "velocity_smoother" and indent == 4:
+                line, changed = _replace_yaml_kv(
+                    line, "max_velocity", f"[{_fmt_float(max_vx)}, 0.0, {_fmt_float(max_vt)}]"
+                )
+                if not changed:
+                    line, _ = _replace_yaml_kv(
+                        line, "min_velocity", f"[{_fmt_float(-max_vx)}, 0.0, {_fmt_float(-max_vt)}]"
+                    )
+
+            updated_lines.append(line)
+
+        new_content = "".join(updated_lines)
+        # Validate YAML syntax before writing
+        yaml.safe_load(new_content)
+
+        tmp_path = NAV_REAL_YAML + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(new_content)
+        os.replace(tmp_path, NAV_REAL_YAML)
+
+    return read_nav_real_params()
+
+
+def apply_nav_params_live(params):
+    """Best-effort live parameter push to active Nav2 nodes via ros2 param set."""
+    commands = [
+        f"ros2 param set /local_costmap/local_costmap footprint '{params['footprint']}'",
+        f"ros2 param set /global_costmap/global_costmap footprint '{params['footprint']}'",
+        f"ros2 param set /local_costmap/local_costmap inflation_layer.inflation_radius {params['local_inflation_radius']}",
+        f"ros2 param set /global_costmap/global_costmap inflation_layer.inflation_radius {params['global_inflation_radius']}",
+        f"ros2 param set /local_costmap/local_costmap inflation_layer.cost_scaling_factor {params['cost_scaling_factor']}",
+        f"ros2 param set /global_costmap/global_costmap inflation_layer.cost_scaling_factor {params['cost_scaling_factor']}",
+        f"ros2 param set /controller_server FollowPath.max_vel_x {params['max_vel_x']}",
+        f"ros2 param set /controller_server FollowPath.max_speed_xy {params['max_vel_x']}",
+        f"ros2 param set /controller_server FollowPath.max_vel_theta {params['max_vel_theta']}",
+        f"ros2 param set /controller_server FollowPath.xy_goal_tolerance {params['xy_goal_tolerance']}",
+        f"ros2 param set /controller_server general_goal_checker.xy_goal_tolerance {params['xy_goal_tolerance']}",
+        f"ros2 param set /controller_server general_goal_checker.yaw_goal_tolerance {params['yaw_goal_tolerance']}",
+    ]
+    joined = " && ".join(commands)
+    res = subprocess.run(
+        get_bash_prefix() + joined,
+        shell=True,
+        executable="/bin/bash",
+        capture_output=True,
+        text=True,
+        timeout=8,
+    )
+    return res.returncode == 0, (res.stderr or res.stdout or "").strip()
+
+
+# ================================================================
 # HTTP Server & API Dispatcher
 # ================================================================
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
@@ -948,6 +1316,18 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             else:
                 self._send_json({"error": "Image not found"}, 404)
+
+        # ── Navigation Params (navigation_real.yaml) ──
+        elif path == "/api/nav_params":
+            try:
+                params = read_nav_real_params()
+                nav2_active = (
+                    self.proc_ctrl.is_running("exploration")
+                    or self.proc_ctrl.is_running("person_finder")
+                )
+                self._send_json({"success": True, "params": params, "nav2_active": nav2_active})
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
 
         # ── Map List ──
         elif path == "/api/maps":
@@ -1084,7 +1464,8 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
 
         # ── 2. Exploration & SLAM ──
         elif path == "/api/app/exploration/start":
-            ok, msg = self.proc_ctrl.start_exploration()
+            return_home = bool(body.get("return_home", True))
+            ok, msg = self.proc_ctrl.start_exploration(return_home=return_home)
             self._send_json({"success": ok, "message": msg}, 200 if ok else 400)
 
         elif path == "/api/app/exploration/stop":
@@ -1143,6 +1524,7 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
             spin_at_start = bool(body.get("spin_at_start", True))
             start_spin_dist = float(body.get("start_spin_dist", 3.14))
             spin_corners_only = bool(body.get("spin_corners_only", True))
+            return_home = bool(body.get("return_home", True))
 
             ok, msg = self.proc_ctrl.start_person_finder(
                 map_name=map_name,
@@ -1151,6 +1533,7 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
                 spin_at_start=spin_at_start,
                 start_spin_dist=start_spin_dist,
                 spin_corners_only=spin_corners_only,
+                return_home=return_home,
             )
             self._send_json({"success": ok, "message": msg}, 200 if ok else 400)
 
@@ -1178,6 +1561,42 @@ class DashboardAPIHandler(BaseHTTPRequestHandler):
             self.ros_bridge.publish_cmd_vel(0.0, 0.0, 0.0)
             self._send_json({"success": ok})
 
+        # ── 6. Navigation Params (navigation_real.yaml) ──
+        elif path == "/api/nav_params":
+            try:
+                updated = update_nav_real_params(body)
+                apply_live = bool(body.get("apply_live", True))
+                nav2_active = (
+                    self.proc_ctrl.is_running("exploration")
+                    or self.proc_ctrl.is_running("person_finder")
+                )
+                live_applied = False
+                live_msg = ""
+                if apply_live and nav2_active:
+                    try:
+                        live_applied, live_msg = apply_nav_params_live(updated)
+                    except Exception as live_err:
+                        live_msg = str(live_err)
+
+                msg = "Saved to navigation_real.yaml."
+                if nav2_active and apply_live:
+                    msg += " Applied live to active Nav2 nodes." if live_applied else " (Restart Nav2 if live param update timed out.)"
+                self._send_json({
+                    "success": True,
+                    "params": updated,
+                    "nav2_active": nav2_active,
+                    "live_applied": live_applied,
+                    "live_detail": live_msg,
+                    "message": msg,
+                })
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 400)
+
+        elif path == "/api/nav/return_home":
+            source = body.get("source")
+            ok, msg = self.proc_ctrl.return_to_home(app_key=source)
+            self._send_json({"success": ok, "message": msg}, 200 if ok else 400)
+
         else:
             self._send_json({"error": "Route not found", "path": path}, 404)
 
@@ -1202,8 +1621,8 @@ def main():
     print("=======================================================\n")
 
     database = FaceDatabase()
-    proc_ctrl = ProcessController()
     ros_bridge = DashboardRosNode()
+    proc_ctrl = ProcessController(ros_bridge=ros_bridge)
     vision = VisionStreamEngine(database, ros_bridge=ros_bridge, proc_ctrl=proc_ctrl)
 
     DashboardAPIHandler.database = database

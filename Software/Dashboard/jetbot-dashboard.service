@@ -16,6 +16,9 @@ TimeoutStopSec=10
 Environment=HOME=/home/student
 Environment=USER=student
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=ROS_DOMAIN_ID=5
+Environment=ROS_LOCALHOST_ONLY=0
+Environment=ROS_DISTRO=humble
 StandardOutput=journal
 StandardError=journal
 

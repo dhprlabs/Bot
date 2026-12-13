@@ -9,6 +9,9 @@ WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 cd "${SCRIPT_DIR}"
 
 # 1. Source ROS 2 environments
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-5}"
+export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-0}"
+
 if [ -f "/opt/ros/humble/setup.bash" ]; then
     source /opt/ros/humble/setup.bash
 fi
